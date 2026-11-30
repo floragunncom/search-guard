@@ -5,11 +5,17 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.awaitility.Awaitility;
+import org.elasticsearch.action.get.GetRequest;
+import org.elasticsearch.action.get.GetResponse;
 import org.elasticsearch.action.index.IndexRequest;
 import org.elasticsearch.action.search.SearchRequest;
 import org.elasticsearch.action.search.SearchResponse;
@@ -18,6 +24,7 @@ import org.elasticsearch.client.internal.Client;
 import org.elasticsearch.cluster.service.ClusterService;
 import org.elasticsearch.env.NodeEnvironment;
 import org.elasticsearch.index.IndexNotFoundException;
+import org.elasticsearch.index.engine.VersionConflictEngineException;
 import org.elasticsearch.node.PluginAwareNode;
 import org.elasticsearch.search.SearchHit;
 import org.elasticsearch.xcontent.XContentType;
@@ -30,6 +37,7 @@ import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
+import org.quartz.listeners.JobListenerSupport;
 import org.quartz.spi.JobFactory;
 import org.quartz.spi.TriggerFiredBundle;
 
@@ -37,6 +45,7 @@ import com.floragunn.codova.documents.DocNode;
 import com.floragunn.searchsupport.jobs.actions.SchedulerConfigUpdateAction;
 import com.floragunn.searchsupport.jobs.cluster.NodeNameComparator;
 import com.floragunn.searchsupport.jobs.config.DefaultJobConfig;
+import com.floragunn.searchsupport.jobs.core.IndexJobStateStore;
 
 import net.jcip.annotations.NotThreadSafe;
 
@@ -158,6 +167,309 @@ public class JobExecutionEngineTest {
                 scheduler.shutdown();
             }
         }
+    }
+
+    /**
+     * Simulates a node that was killed while a job was executing: the trigger state document is left in state EXECUTING, carrying the id of
+     * the local node. As the node id persists over restarts, a newly started scheduler on the same node must not assume that the job is
+     * still executing locally; it must reset the trigger and resume executing the job.
+     */
+    @Test
+    public void staleExecutingTriggerOfLocalNodeIsResetOnStart() throws Exception {
+        String test = "stale_executing_trigger";
+        String jobConfigIndex = "test_job_config_" + test;
+        String triggerStateIndex = jobConfigIndex + "_trigger_state";
+
+        Scheduler scheduler = null;
+        Client client = cluster.getInternalClient();
+
+        try {
+            String jobConfig = createIntervalJobConfig(1, "staleExecutingTrigger", "100ms");
+
+            client.index(new IndexRequest(jobConfigIndex).setRefreshPolicy(RefreshPolicy.IMMEDIATE).source(jobConfig, XContentType.JSON)).actionGet();
+
+            PluginAwareNode node = cluster.node();
+
+            ClusterService clusterService = node.injector().getInstance(ClusterService.class);
+            NodeEnvironment nodeEnvironment = node.injector().getInstance(NodeEnvironment.class);
+
+            scheduler = new SchedulerBuilder<DefaultJobConfig>().client(client).name("test_" + test).configIndex(jobConfigIndex)
+                    .jobConfigFactory(new ConstantHashJobConfig.Factory(TestJob.class)).distributed(clusterService, nodeEnvironment)
+                    .nodeComparator(new NodeNameComparator(clusterService)).build();
+
+            scheduler.start();
+
+            // Executions are counted by TestJob, as the trigger state in the index is written asynchronously and might lag behind
+            int executionsBeforeTest = TestJob.getCounter("staleExecutingTrigger");
+            Awaitility.await("job is executed").until(() -> TestJob.getCounter("staleExecutingTrigger") > executionsBeforeTest);
+            String triggerStateId = awaitFirstTriggerState(client, triggerStateIndex).getId();
+
+            scheduler.shutdown(true);
+            scheduler = null;
+
+            plantStaleExecutingState(client, triggerStateIndex, triggerStateId, nodeEnvironment.nodeId(), null);
+            int executionsBeforeRestart = TestJob.getCounter("staleExecutingTrigger");
+
+            scheduler = new SchedulerBuilder<DefaultJobConfig>().client(client).name("test_" + test).configIndex(jobConfigIndex)
+                    .jobConfigFactory(new ConstantHashJobConfig.Factory(TestJob.class)).distributed(clusterService, nodeEnvironment)
+                    .nodeComparator(new NodeNameComparator(clusterService)).build();
+
+            scheduler.start();
+
+            Awaitility.await("job is executed again after restart").until(() -> TestJob.getCounter("staleExecutingTrigger") > executionsBeforeRestart);
+        } finally {
+            if (scheduler != null) {
+                scheduler.shutdown();
+            }
+        }
+    }
+
+    /**
+     * Like {@link #staleExecutingTriggerOfLocalNodeIsResetOnStart()}, but with an interval so long that the job does not run again during
+     * the test. Thus, the trigger state in the index can only lose the stale EXECUTING state if the reset itself writes it.
+     */
+    @Test
+    public void staleExecutingTriggerOfLocalNodeIsResetInIndexOnStart() throws Exception {
+        String test = "stale_executing_trigger_index";
+        String jobConfigIndex = "test_job_config_" + test;
+        String triggerStateIndex = jobConfigIndex + "_trigger_state";
+
+        Scheduler scheduler = null;
+        Client client = cluster.getInternalClient();
+
+        try {
+            String jobConfig = createIntervalJobConfig(1, "staleExecutingTriggerIndex", "1h");
+
+            client.index(new IndexRequest(jobConfigIndex).setRefreshPolicy(RefreshPolicy.IMMEDIATE).source(jobConfig, XContentType.JSON)).actionGet();
+
+            PluginAwareNode node = cluster.node();
+
+            ClusterService clusterService = node.injector().getInstance(ClusterService.class);
+            NodeEnvironment nodeEnvironment = node.injector().getInstance(NodeEnvironment.class);
+
+            scheduler = new SchedulerBuilder<DefaultJobConfig>().client(client).name("test_" + test).configIndex(jobConfigIndex)
+                    .jobConfigFactory(new ConstantHashJobConfig.Factory(TestJob.class)).distributed(clusterService, nodeEnvironment)
+                    .nodeComparator(new NodeNameComparator(clusterService)).build();
+
+            scheduler.start();
+
+            // The first execution happens right away; afterwards, the job is not due for an hour. Executions are counted by TestJob, as
+            // the trigger state in the index is written asynchronously and might lag behind.
+            int executionsBeforeTest = TestJob.getCounter("staleExecutingTriggerIndex");
+            Awaitility.await("job is executed").until(() -> TestJob.getCounter("staleExecutingTriggerIndex") > executionsBeforeTest);
+            String triggerStateId = awaitFirstTriggerState(client, triggerStateIndex).getId();
+
+            scheduler.shutdown(true);
+            scheduler = null;
+
+            // The persisted state might be a stale one, which would make the job due right away. Thus, the next fire time is set explicitly.
+            plantStaleExecutingState(client, triggerStateIndex, triggerStateId, nodeEnvironment.nodeId(),
+                    System.currentTimeMillis() + 60 * 60 * 1000);
+            int executionsBeforeRestart = TestJob.getCounter("staleExecutingTriggerIndex");
+
+            scheduler = new SchedulerBuilder<DefaultJobConfig>().client(client).name("test_" + test).configIndex(jobConfigIndex)
+                    .jobConfigFactory(new ConstantHashJobConfig.Factory(TestJob.class)).distributed(clusterService, nodeEnvironment)
+                    .nodeComparator(new NodeNameComparator(clusterService)).build();
+
+            scheduler.start();
+
+            awaitTriggerState(client, triggerStateIndex, triggerStateId, "WAITING");
+
+            assertEquals("Job must not have been executed again", executionsBeforeRestart, TestJob.getCounter("staleExecutingTriggerIndex"));
+        } finally {
+            if (scheduler != null) {
+                scheduler.shutdown();
+            }
+        }
+    }
+
+    /**
+     * When a node starts, the job store is reinitialized several times in quick succession because of cluster changes. The trigger state
+     * is read using a search, which might not yet see the write that reset a stale EXECUTING state during the first initialization. Thus, a
+     * reinitialization must reset a stale EXECUTING state as well, if the trigger is not actually executing on the local node.
+     */
+    @Test
+    public void staleExecutingTriggerOfLocalNodeIsResetOnReinit() throws Exception {
+        String test = "stale_executing_trigger_reinit";
+        String jobConfigIndex = "test_job_config_" + test;
+        String triggerStateIndex = jobConfigIndex + "_trigger_state";
+
+        Scheduler scheduler = null;
+        Client client = cluster.getInternalClient();
+
+        try {
+            String jobConfig = createIntervalJobConfig(1, "staleExecutingTriggerReinit", "1h");
+
+            client.index(new IndexRequest(jobConfigIndex).setRefreshPolicy(RefreshPolicy.IMMEDIATE).source(jobConfig, XContentType.JSON)).actionGet();
+
+            PluginAwareNode node = cluster.node();
+
+            ClusterService clusterService = node.injector().getInstance(ClusterService.class);
+            NodeEnvironment nodeEnvironment = node.injector().getInstance(NodeEnvironment.class);
+
+            scheduler = new SchedulerBuilder<DefaultJobConfig>().client(client).name("test_" + test).configIndex(jobConfigIndex)
+                    .jobConfigFactory(new ConstantHashJobConfig.Factory(TestJob.class)).distributed(clusterService, nodeEnvironment)
+                    .nodeComparator(new NodeNameComparator(clusterService)).build();
+
+            scheduler.start();
+
+            // The first execution happens right away; afterwards, the job is not due for an hour
+            int executionsBeforeTest = TestJob.getCounter("staleExecutingTriggerReinit");
+            Awaitility.await("job is executed").until(() -> TestJob.getCounter("staleExecutingTriggerReinit") > executionsBeforeTest);
+            String triggerStateId = awaitFirstTriggerState(client, triggerStateIndex).getId();
+
+            plantStaleExecutingState(client, triggerStateIndex, triggerStateId, nodeEnvironment.nodeId(),
+                    System.currentTimeMillis() + 60 * 60 * 1000);
+            int executionsBeforeReinit = TestJob.getCounter("staleExecutingTriggerReinit");
+
+            IndexJobStateStore.getInstanceBySchedulerName(nodeEnvironment.nodeId(), "test_" + test).clusterConfigChanged(null);
+
+            awaitTriggerState(client, triggerStateIndex, triggerStateId, "WAITING");
+
+            assertEquals("Job must not have been executed again", executionsBeforeReinit, TestJob.getCounter("staleExecutingTriggerReinit"));
+        } finally {
+            if (scheduler != null) {
+                scheduler.shutdown();
+            }
+        }
+    }
+
+    /**
+     * Quartz does not report the completion of a job to the job store if a job listener fails after the job was executed. Without further
+     * measures, the trigger would remain in the state EXECUTING and a job with disallowed concurrent execution would remain blocked.
+     */
+    @Test
+    public void jobIsNotBlockedAfterFailingJobListener() throws Exception {
+        String test = "failing_job_listener";
+        String jobConfigIndex = "test_job_config_" + test;
+
+        Scheduler scheduler = null;
+        Client client = cluster.getInternalClient();
+
+        try {
+            String jobConfig = createIntervalJobConfig(1, "failingJobListener", "100ms");
+
+            client.index(new IndexRequest(jobConfigIndex).setRefreshPolicy(RefreshPolicy.IMMEDIATE).source(jobConfig, XContentType.JSON)).actionGet();
+
+            PluginAwareNode node = cluster.node();
+
+            ClusterService clusterService = node.injector().getInstance(ClusterService.class);
+            NodeEnvironment nodeEnvironment = node.injector().getInstance(NodeEnvironment.class);
+
+            scheduler = new SchedulerBuilder<DefaultJobConfig>().client(client).name("test_" + test).configIndex(jobConfigIndex)
+                    .jobConfigFactory(new ConstantHashJobConfig.Factory(NonConcurrentTestJob.class)).distributed(clusterService, nodeEnvironment)
+                    .nodeComparator(new NodeNameComparator(clusterService)).build();
+
+            AtomicBoolean listenerFailed = new AtomicBoolean();
+
+            scheduler.getListenerManager().addJobListener(new JobListenerSupport() {
+                @Override
+                public String getName() {
+                    return "failing_listener";
+                }
+
+                @Override
+                public void jobWasExecuted(JobExecutionContext context, JobExecutionException jobException) {
+                    if (listenerFailed.compareAndSet(false, true)) {
+                        throw new RuntimeException("Failing job listener");
+                    }
+                }
+            });
+
+            int executionsBeforeTest = TestJob.getCounter("failingJobListener");
+
+            scheduler.start();
+
+            Awaitility.await("job listener failed").untilTrue(listenerFailed);
+            Awaitility.await("job is executed again").until(() -> TestJob.getCounter("failingJobListener") >= executionsBeforeTest + 2);
+        } finally {
+            if (scheduler != null) {
+                scheduler.shutdown();
+            }
+        }
+    }
+
+    @Test
+    public void locallyExecutingJobsAreTracked() throws Exception {
+        String test = "locally_executing_jobs";
+        String jobConfigIndex = "test_job_config_" + test;
+
+        Scheduler scheduler = null;
+        Client client = cluster.getInternalClient();
+
+        try {
+            String jobConfig = createIntervalJobConfig(1, "locallyExecutingJobs", 3000, "1h");
+
+            client.index(new IndexRequest(jobConfigIndex).setRefreshPolicy(RefreshPolicy.IMMEDIATE).source(jobConfig, XContentType.JSON)).actionGet();
+
+            PluginAwareNode node = cluster.node();
+
+            ClusterService clusterService = node.injector().getInstance(ClusterService.class);
+            NodeEnvironment nodeEnvironment = node.injector().getInstance(NodeEnvironment.class);
+
+            scheduler = new SchedulerBuilder<DefaultJobConfig>().client(client).name("test_" + test).configIndex(jobConfigIndex)
+                    .jobConfigFactory(new ConstantHashJobConfig.Factory(TestJob.class)).distributed(clusterService, nodeEnvironment)
+                    .nodeComparator(new NodeNameComparator(clusterService)).build();
+
+            int executionsBeforeTest = TestJob.getCounter("locallyExecutingJobs");
+
+            scheduler.start();
+
+            IndexJobStateStore<?> jobStore = IndexJobStateStore.getInstanceBySchedulerName(nodeEnvironment.nodeId(), "test_" + test);
+
+            // The job sleeps for 3 seconds after it has been counted
+            Awaitility.await("job is executing").until(() -> TestJob.getCounter("locallyExecutingJobs") > executionsBeforeTest);
+
+            List<IndexJobStateStore.LocallyExecutingJob> executingJobs = jobStore.getLocallyExecutingJobs();
+            assertEquals(executingJobs.toString(), 1, executingJobs.size());
+            assertTrue(executingJobs.toString(), executingJobs.get(0).threadName().startsWith("test_" + test + "/worker_"));
+
+            Awaitility.await("job is finished").until(() -> jobStore.getLocallyExecutingJobs().isEmpty());
+        } finally {
+            if (scheduler != null) {
+                scheduler.shutdown();
+            }
+        }
+    }
+
+    /**
+     * Overwrites the trigger state with the state a node leaves behind when it is killed while executing the job: EXECUTING, carrying the
+     * given node id.
+     *
+     * @param nextFireTime if not null, the next fire time to persist; otherwise, the persisted next fire time is kept.
+     *
+     * The trigger state is written asynchronously, so writes of the scheduler that was shut down before might still be in flight. Thus,
+     * the state is only overwritten if it was not changed between reading and writing it.
+     */
+    private static void plantStaleExecutingState(Client client, String index, String id, String nodeId, Long nextFireTime) {
+        Awaitility.await("stale EXECUTING state is planted").until(() -> {
+            GetResponse getResponse = client.get(new GetRequest(index, id)).actionGet();
+            DocNode staleState = DocNode.wrap(getResponse.getSourceAsMap()).with("state", "EXECUTING").with("node", nodeId);
+
+            if (nextFireTime != null) {
+                staleState = staleState.with("nextFireTime", nextFireTime);
+            }
+
+            try {
+                client.index(new IndexRequest(index).id(id).setIfSeqNo(getResponse.getSeqNo()).setIfPrimaryTerm(getResponse.getPrimaryTerm())
+                        .setRefreshPolicy(RefreshPolicy.IMMEDIATE).source(staleState.toJsonString(), XContentType.JSON)).actionGet();
+                return true;
+            } catch (VersionConflictEngineException e) {
+                // A late write of the old scheduler came in between; try again
+                return false;
+            }
+        });
+    }
+
+    private static DocNode awaitTriggerState(Client client, String index, String id, String expectedState) {
+        AtomicReference<DocNode> lastState = new AtomicReference<>();
+
+        Awaitility.await("trigger state becomes " + expectedState).until(() -> {
+            lastState.set(DocNode.wrap(client.get(new GetRequest(index, id)).actionGet().getSourceAsMap()));
+            return expectedState.equals(lastState.get().getAsString("state"));
+        });
+
+        return lastState.get();
     }
 
     /**
@@ -362,12 +674,20 @@ public class JobExecutionEngineTest {
     }
 
     private String createIntervalJobConfig(int hash, String name, String interval) {
+        return createIntervalJobConfig(hash, name, null, interval);
+    }
+
+    private String createIntervalJobConfig(int hash, String name, Integer delay, String interval) {
         StringBuilder result = new StringBuilder("{");
 
         result.append("\"hash\": ").append(hash).append(",");
 
         if (name != null) {
             result.append("\"name\": \"").append(name).append("\",");
+        }
+
+        if (delay != null) {
+            result.append("\"delay\": ").append(delay).append(",");
         }
 
         result.append("\"trigger\": {\"schedule\": {\"interval\": ");

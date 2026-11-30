@@ -1,5 +1,8 @@
 package com.floragunn.searchsupport.jobs;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import org.quartz.Job;
 
 import com.floragunn.codova.documents.DocNode;
@@ -28,6 +31,24 @@ public class ConstantHashJobConfig extends DefaultJobConfig {
         @Override
         protected DefaultJobConfig createObject(String id, DocNode jsonNode) {
             return new ConstantHashJobConfig(getJobClass(jsonNode));
+        }
+
+        /**
+         * Passes the attributes evaluated by JobExecutionEngineTest.TestJob on to the job data.
+         */
+        @Override
+        protected Map<String, Object> getJobDataMap(DocNode jsonNode) {
+            Map<String, Object> result = new HashMap<>();
+
+            if (jsonNode.hasNonNull("name")) {
+                result.put("name", jsonNode.getAsString("name"));
+            }
+
+            if (jsonNode.hasNonNull("delay")) {
+                result.put("delay", jsonNode.get("delay"));
+            }
+
+            return result;
         }
 
         @Override

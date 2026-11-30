@@ -61,6 +61,7 @@ import com.floragunn.searchsupport.jobs.config.JobConfigFactory;
 import com.floragunn.searchsupport.jobs.core.DynamicQuartzThreadPool;
 import com.floragunn.searchsupport.jobs.core.IndexJobStateStore;
 import com.floragunn.searchsupport.jobs.core.QuartzSchedulerWithCustomizableThreadGroup;
+import com.floragunn.searchsupport.jobs.core.TrackingJobRunShellFactory;
 import com.floragunn.searchsupport.jobs.execution.AuthorizingJobDecorator;
 
 public class SchedulerBuilder<JobType extends JobConfig> {
@@ -253,7 +254,9 @@ public class SchedulerBuilder<JobType extends JobConfig> {
     }
 
     private Scheduler buildImpl() throws SchedulerException {
-        JobRunShellFactory jobRunShellFactory = new StdJobRunShellFactory();
+        JobRunShellFactory jobRunShellFactory = jobStore instanceof IndexJobStateStore
+                ? new TrackingJobRunShellFactory((IndexJobStateStore<?>) jobStore)
+                : new StdJobRunShellFactory();
 
         threadPool.setInstanceName(name);
         threadPool.initialize();

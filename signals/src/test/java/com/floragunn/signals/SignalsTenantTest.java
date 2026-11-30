@@ -12,15 +12,23 @@ import com.floragunn.signals.truststore.service.TrustManagerRegistry;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.awaitility.Awaitility;
+import org.elasticsearch.action.get.GetRequest;
+import org.elasticsearch.action.get.GetResponse;
 import org.elasticsearch.action.index.IndexRequest;
+import org.elasticsearch.action.search.SearchRequest;
+import org.elasticsearch.action.search.SearchResponse;
 import org.elasticsearch.action.support.WriteRequest.RefreshPolicy;
 import org.elasticsearch.client.internal.Client;
 import org.elasticsearch.cluster.service.ClusterService;
 import org.elasticsearch.common.settings.Settings;
 import org.elasticsearch.env.NodeEnvironment;
 import org.elasticsearch.features.FeatureService;
+import org.elasticsearch.index.IndexNotFoundException;
+import org.elasticsearch.index.engine.VersionConflictEngineException;
 import org.elasticsearch.node.PluginAwareNode;
 import org.elasticsearch.script.ScriptService;
+import org.elasticsearch.search.SearchHit;
+import org.elasticsearch.search.builder.SearchSourceBuilder;
 import org.elasticsearch.threadpool.ThreadPool;
 import org.elasticsearch.xcontent.NamedXContentRegistry;
 import org.elasticsearch.xcontent.ToXContent;
@@ -34,6 +42,7 @@ import org.junit.Ignore;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import com.floragunn.codova.documents.DocNode;
 import com.floragunn.codova.config.temporal.DurationFormat;
 import com.floragunn.codova.validation.ConfigValidationException;
 import com.floragunn.codova.validation.ValidatingDocNode;
@@ -282,6 +291,108 @@ public class SignalsTenantTest {
             Assert.assertTrue(tenant.runsWatchLocally("test_watch"));
         }
 
+    }
+
+    /**
+     * Simulates a node that was killed while a watch was executing: the trigger state of the watch is left in state EXECUTING, carrying the
+     * id of the local node. Unlike {@link #failoverWhileRunningTest()}, no execution thread survives that could put the state back to
+     * WAITING when finishing. As the node id persists over restarts, the restarted tenant must reset the trigger and resume executing the
+     * watch.
+     */
+    @Test
+    public void failoverAfterKilledWhileRunningTest() throws Exception {
+        String tenantName = "killed_while_running_test";
+        String watchId = "test_watch";
+        String sinkIndex = "killed_while_running_testsink";
+
+        Client client = cluster.getInternalNodeClient();
+        Client privilegedConfigClient = PrivilegedConfigClient.adapt(client);
+        Settings settings = Settings.builder().build();
+        String triggerStateIndex = new SignalsSettings(settings).getStaticSettings().getIndexNames().getWatchesTriggerState();
+
+        try (SignalsTenant tenant = new SignalsTenant(tenantName, client, clusterService, nodeEnvironment, scriptService, xContentRegistry,
+                internalAuthTokenProvider, new SignalsSettings(settings), null, diagnosticContext, Mockito.mock(ThreadPool.class),
+                trustManagerRegistry, httpProxyHostRegistry, featureService)) {
+            tenant.init();
+
+            Watch watch = new WatchBuilder(watchId).atInterval("1s").search("testsource").query("{\"match_all\" : {} }").as("testsearch")
+                    .put("{\"bla\": {\"blub\": 42}}").as("teststatic").then().index(sinkIndex).throttledFor("0").name("testsink").build();
+
+            tenant.addWatch(watch, UHURA, STRICT);
+
+            Awaitility.await().until(() -> tenant.runsWatchLocally(watchId));
+            Awaitility.await().until(() -> countDocs(client, sinkIndex) > 0);
+        }
+
+        String triggerStateId = findTriggerStateId(privilegedConfigClient, triggerStateIndex, tenantName, watchId);
+
+        // The trigger state is written asynchronously, so writes of the tenant shut down above might still be in flight. Thus, the state
+        // is only overwritten if it was not changed between reading and writing it.
+        Awaitility.await("stale EXECUTING state is planted").until(() -> {
+            GetResponse getResponse = privilegedConfigClient.get(new GetRequest(triggerStateIndex, triggerStateId)).actionGet();
+            DocNode state = DocNode.wrap(getResponse.getSourceAsMap());
+
+            try {
+                privilegedConfigClient.index(new IndexRequest(triggerStateIndex).id(triggerStateId).setIfSeqNo(getResponse.getSeqNo())
+                        .setIfPrimaryTerm(getResponse.getPrimaryTerm()).setRefreshPolicy(RefreshPolicy.IMMEDIATE)
+                        .source(state.with("state", "EXECUTING").with("node", nodeEnvironment.nodeId()).toJsonString(), XContentType.JSON))
+                        .actionGet();
+                return true;
+            } catch (VersionConflictEngineException e) {
+                // A late write of the old tenant came in between; try again
+                return false;
+            }
+        });
+
+        long docsBeforeRestart = countDocs(client, sinkIndex);
+
+        try (SignalsTenant tenant = new SignalsTenant(tenantName, client, clusterService, nodeEnvironment, scriptService, xContentRegistry,
+                internalAuthTokenProvider, new SignalsSettings(settings), null, diagnosticContext, Mockito.mock(ThreadPool.class),
+                trustManagerRegistry, httpProxyHostRegistry, featureService)) {
+            tenant.init();
+
+            Awaitility.await().until(() -> tenant.runsWatchLocally(watchId));
+            Awaitility.await("watch is executed again after restart").atMost(Duration.ofSeconds(20))
+                    .until(() -> countDocs(client, sinkIndex) > docsBeforeRestart);
+
+            DocNode stateAfterRestart = DocNode
+                    .wrap(privilegedConfigClient.get(new GetRequest(triggerStateIndex, triggerStateId)).actionGet().getSourceAsMap());
+            Assert.assertEquals("Trigger state must belong to the local node: " + stateAfterRestart, nodeEnvironment.nodeId(),
+                    stateAfterRestart.getAsString("node"));
+        }
+    }
+
+    private static long countDocs(Client client, String index) {
+        try {
+            client.admin().indices().prepareRefresh(index).get();
+            SearchResponse searchResponse = client.search(new SearchRequest(index)).actionGet();
+
+            try {
+                return searchResponse.getHits().getTotalHits().value();
+            } finally {
+                searchResponse.decRef();
+            }
+        } catch (IndexNotFoundException e) {
+            return 0;
+        }
+    }
+
+    private static String findTriggerStateId(Client client, String triggerStateIndex, String tenantName, String watchId) {
+        client.admin().indices().prepareRefresh(triggerStateIndex).get();
+        SearchResponse searchResponse = client.search(new SearchRequest(triggerStateIndex).source(new SearchSourceBuilder().size(1000)))
+                .actionGet();
+
+        try {
+            for (SearchHit hit : searchResponse.getHits().getHits()) {
+                if (hit.getId().startsWith(tenantName) && hit.getId().contains(watchId + "___")) {
+                    return hit.getId();
+                }
+            }
+        } finally {
+            searchResponse.decRef();
+        }
+
+        throw new AssertionError("No trigger state found for " + tenantName + "/" + watchId + " in " + triggerStateIndex);
     }
 
     @Test

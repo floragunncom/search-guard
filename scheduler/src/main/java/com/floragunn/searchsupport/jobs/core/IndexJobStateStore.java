@@ -1,6 +1,7 @@
 package com.floragunn.searchsupport.jobs.core;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -14,6 +15,7 @@ import java.util.Map.Entry;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -83,6 +85,7 @@ import com.floragunn.searchsupport.jobs.config.JobConfig;
 import com.floragunn.searchsupport.jobs.config.JobConfigFactory;
 import com.floragunn.searchsupport.jobs.config.JobDetailWithBaseConfig;
 import com.floragunn.searchsupport.util.SingleElementBlockingQueue;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Objects;
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.MapMaker;
@@ -124,6 +127,19 @@ public class IndexJobStateStore<JobType extends com.floragunn.searchsupport.jobs
     private final Set<String> pausedJobGroups = new HashSet<String>();
     private final Set<JobKey> blockedJobs = new HashSet<JobKey>();
     private final Set<InternalOperableTrigger> triggersStillExecutingOnOtherNodes = new HashSet<>();
+    /**
+     * The number of executions of each trigger which were fired by this job store and which are not completed yet. In contrast to the
+     * persisted trigger states, this only reflects executions which are actually in progress on this node. Thus, in contrast to the other
+     * collections, this is not cleared by resetJobs(), as the executions keep running while the job store is reinitialized.
+     * For thread safety, all accesses to this map must be synchronized on this job store instance.
+     */
+    private final Map<TriggerKey, Integer> locallyExecutingTriggers = new HashMap<>();
+    /**
+     * The job run shells which are currently running on a worker thread. Unlike {@link #locallyExecutingTriggers}, this does not contain
+     * executions which were fired, but have not yet been handed to a worker thread.
+     */
+    private final Set<TrackingJobRunShell> runningJobRunShells = ConcurrentHashMap.newKeySet();
+    private final ThreadLocal<TrackingJobRunShell> currentJobRunShell = new ThreadLocal<>();
     private final Iterable<JobType> jobConfigSource;
     private final JobConfigFactory<JobType> jobFactory;
     private volatile boolean shutdown = false;
@@ -890,6 +906,7 @@ public class IndexJobStateStore<JobType extends com.floragunn.searchsupport.jobs
                 internalOperableTrigger.state = InternalOperableTrigger.State.EXECUTING;
                 internalOperableTrigger.node = nodeId;
                 markDirty(internalOperableTrigger);
+                locallyExecutingTriggers.merge(internalOperableTrigger.getKey(), 1, Integer::sum);
 
                 TriggerFiredBundle triggerFiredBundle = new TriggerFiredBundle(jobDetail, trigger, null, false, new Date(), scheduledFireTime,
                         previousFireTime, trigger.getNextFireTime());
@@ -921,7 +938,15 @@ public class IndexJobStateStore<JobType extends com.floragunn.searchsupport.jobs
             log.debug("triggeredJobComplete(" + trigger + ")");
         }
 
+        TrackingJobRunShell jobRunShell = currentJobRunShell.get();
+
+        if (jobRunShell != null) {
+            jobRunShell.setCompletionReported();
+        }
+
         synchronized (this) {
+            locallyExecutingTriggers.computeIfPresent(trigger.getKey(), (key, count) -> count > 1 ? count - 1 : null);
+
             InternalJobDetail internalJobDetail = toInternal(jobDetail);
             InternalOperableTrigger internalOperableTrigger = toInternal(trigger);
 
@@ -982,6 +1007,56 @@ public class IndexJobStateStore<JobType extends com.floragunn.searchsupport.jobs
 
         flushDirtyTriggersToIndex();
 
+    }
+
+    /**
+     * Called by {@link TrackingJobRunShell} on the worker thread before the job run shell starts to execute a job.
+     */
+    void jobRunShellStarted(TrackingJobRunShell jobRunShell) {
+        runningJobRunShells.add(jobRunShell);
+        currentJobRunShell.set(jobRunShell);
+    }
+
+    /**
+     * Called by {@link TrackingJobRunShell} on the worker thread after the job run shell has finished.
+     * <p>
+     * Quartz does not report the completion of a job to the job store in all cases, for example if a job or trigger listener fails. Then,
+     * the trigger would remain in the state EXECUTING and a job with disallowed concurrent execution would remain blocked. Thus, the
+     * completion is reported here in these cases.
+     */
+    void jobRunShellFinished(TrackingJobRunShell jobRunShell) {
+        currentJobRunShell.remove();
+        runningJobRunShells.remove(jobRunShell);
+
+        if (!jobRunShell.isCompletionReported()) {
+            log.info("The completion of the execution of " + jobRunShell.getTrigger() + " was not reported to the job store. Completing it now.");
+
+            triggeredJobComplete(jobRunShell.getTrigger(), jobRunShell.getJobDetail(), CompletedExecutionInstruction.NOOP);
+        }
+    }
+
+    /**
+     * Returns the jobs of this job store which are currently executed by a worker thread on this node.
+     * <p>
+     * Only for testing. This iterates over all running jobs and creates a new list on each call, so do not use it on frequently executed
+     * code paths.
+     */
+    @VisibleForTesting
+    public List<LocallyExecutingJob> getLocallyExecutingJobs() {
+        List<LocallyExecutingJob> result = new ArrayList<>(runningJobRunShells.size());
+
+        for (TrackingJobRunShell jobRunShell : runningJobRunShells) {
+            result.add(new LocallyExecutingJob(jobRunShell.getTrigger().getKey(), jobRunShell.getTrigger().getJobKey(),
+                    jobRunShell.getThread().getName(), jobRunShell.getStartTime()));
+        }
+
+        return result;
+    }
+
+    /**
+     * A job which is executed by a worker thread on this node.
+     */
+    public record LocallyExecutingJob(TriggerKey triggerKey, JobKey jobKey, String threadName, Instant startTime) {
     }
 
     @Override
@@ -1705,11 +1780,40 @@ public class IndexJobStateStore<JobType extends com.floragunn.searchsupport.jobs
         return result;
     }
 
+    /**
+     * Brings a trigger whose state was loaded from the index into a state this node can continue from.
+     * <p>
+     * A persisted EXECUTING state carrying the local node id is only kept if the trigger is actually executing on this node, according to
+     * {@link #locallyExecutingTriggers}. Otherwise, the state is stale: The node id persists over node restarts, thus a node that was
+     * killed while executing a trigger finds the stale EXECUTING state with its own node id after the restart. As the trigger state is
+     * read using a search, a stale state might also still be read by a reinitialization shortly after the state was reset.
+     */
     private synchronized void checkTriggerStateAfterRecovery(InternalOperableTrigger internalOperableTrigger) {
         switch (internalOperableTrigger.getState()) {
         case EXECUTING:
             if (this.nodeId.equals(internalOperableTrigger.getNode())) {
-                log.info("Trigger " + internalOperableTrigger + " is still executing on local node.");
+                if (!locallyExecutingTriggers.containsKey(internalOperableTrigger.getKey())) {
+                    // The execution was interrupted, e.g. because the node was killed. The interrupted execution is not repeated: the
+                    // trigger just goes back to waiting for its next fire time, which was already advanced when the interrupted
+                    // execution was started. Thus, the job waits until its next scheduled run. Only if that run is already due, or
+                    // overdue and the misfire instruction says to fire now, will the job be executed right away.
+                    log.warn("Trigger " + internalOperableTrigger
+                            + " is marked as executing on local node, but it is not executing on this node. Resetting trigger.");
+
+                    if (internalOperableTrigger.getNextFireTime() == null) {
+                        internalOperableTrigger.computeFirstFireTime(null);
+                    }
+                    updateTriggerStateToIdle(internalOperableTrigger);
+                    // The trigger is not yet attached to its job detail, so the state change above did not mark it dirty. Mark it
+                    // explicitly, so that initJobs() writes the reset state to the index instead of leaving the stale EXECUTING state
+                    // there until the next execution.
+                    markDirty(internalOperableTrigger);
+                } else {
+                    // The job store is being reinitialized after a change of the job distribution. The in-memory job and trigger
+                    // collections have been reset, but Quartz threads keep running, and the job is still executing here.
+                    // Keep the state; triggeredJobComplete() will write the state WAITING when the execution finishes.
+                    log.info("Trigger " + internalOperableTrigger + " is still executing on local node.");
+                }
             } else {
                 log.info("Trigger " + internalOperableTrigger + " is marked as still executing on node " + internalOperableTrigger.getNode());
 
