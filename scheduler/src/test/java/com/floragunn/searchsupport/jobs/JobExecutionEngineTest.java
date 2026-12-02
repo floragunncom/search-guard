@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -62,6 +63,7 @@ import com.floragunn.codova.documents.DocNode;
 import com.floragunn.searchsupport.jobs.actions.SchedulerConfigUpdateAction;
 import com.floragunn.searchsupport.jobs.cluster.NodeNameComparator;
 import com.floragunn.searchsupport.jobs.config.DefaultJobConfig;
+import com.floragunn.searchsupport.jobs.config.IndexJobConfigSource;
 import com.floragunn.searchsupport.jobs.core.IndexJobStateStore;
 
 import net.jcip.annotations.NotThreadSafe;
@@ -553,6 +555,103 @@ public class JobExecutionEngineTest {
 
         throw new AssertionError("Job was not triggered again after scheduler restart within timeout (previousTimesTriggered="
                 + previousTimesTriggered + ", lastSource=" + lastSource + ")");
+    }
+
+    /**
+     * A change of the job distribution reinitializes the job store. If a trigger that was acquired before fires while the job store is
+     * being reinitialized, the job store does not know the job of the trigger any more and persists the trigger state DELETED, although the
+     * job still exists. A job store that loads this state afterwards must not treat the trigger as deleted: it must go on executing the job.
+     */
+    @Test
+    public void triggerFiredDuringReinitIsNotStrandedAsDeleted() throws Exception {
+        String test = "trigger_fired_during_reinit";
+        String schedulerName = "test_" + test;
+        String jobConfigIndex = "test_job_config_" + test;
+        String triggerStateIndex = jobConfigIndex + "_trigger_state";
+
+        Scheduler scheduler = null;
+        Client client = cluster.getInternalClient();
+        // Loading the job config needs this monitor. The test holds it to keep the reinitialization of the job store from completing.
+        Object jobConfigLoadGate = new Object();
+
+        try {
+            String jobConfig = createIntervalJobConfig(1, null, "2s");
+
+            client.index(new IndexRequest(jobConfigIndex).setRefreshPolicy(RefreshPolicy.IMMEDIATE).source(jobConfig, XContentType.JSON)).actionGet();
+
+            PluginAwareNode node = cluster.node();
+
+            ClusterService clusterService = node.injector().getInstance(ClusterService.class);
+            NodeEnvironment nodeEnvironment = node.injector().getInstance(NodeEnvironment.class);
+
+            ConstantHashJobConfig.Factory jobConfigFactory = new ConstantHashJobConfig.Factory(NonConcurrentTestJob.class);
+            IndexJobConfigSource<DefaultJobConfig> indexJobConfigSource = new IndexJobConfigSource<>(jobConfigIndex, client, jobConfigFactory, null);
+            Iterable<DefaultJobConfig> gatedJobConfigSource = () -> {
+                synchronized (jobConfigLoadGate) {
+                    return indexJobConfigSource.iterator();
+                }
+            };
+
+            scheduler = new SchedulerBuilder<DefaultJobConfig>().client(client).name(schedulerName).configIndex(jobConfigIndex)
+                    .jobConfigSource(gatedJobConfigSource).jobConfigFactory(jobConfigFactory).distributed(clusterService, nodeEnvironment)
+                    .nodeComparator(new NodeNameComparator(clusterService)).build();
+
+            scheduler.start();
+
+            String triggerStateId = awaitFirstTriggerState(client, triggerStateIndex).getId();
+
+            // Wait until an execution has just finished, so that the next fire time is far enough in the future to let the
+            // reinitialization below start before the trigger fires. The scheduler thread acquires the trigger for its next fire time
+            // right after the execution has finished. The states WAITING and ACQUIRED are written almost at the same time by different
+            // threads, so either can be the one which ends up in the index. Thus, accept both and give the scheduler thread a moment.
+            awaitTriggerStateMatching(client, triggerStateIndex, triggerStateId, "WAITING or ACQUIRED with a fire time at least 1s ahead",
+                    state -> ("WAITING".equals(state.getAsString("state")) || "ACQUIRED".equals(state.getAsString("state")))
+                            && state.get("nextFireTime") instanceof Number nextFireTime
+                            && nextFireTime.longValue() > System.currentTimeMillis() + 1000);
+            Thread.sleep(200);
+
+            long timesTriggered;
+
+            // Reinitialize the job store, as a change of the job distribution does, and keep the reinitialization from completing. The
+            // trigger then fires into a job store which has already dropped all jobs.
+            synchronized (jobConfigLoadGate) {
+                IndexJobStateStore.getInstanceBySchedulerName(nodeEnvironment.nodeId(), schedulerName).clusterConfigChanged(null);
+
+                DocNode deletedState = awaitTriggerStateMatching(client, triggerStateIndex, triggerStateId, "DELETED",
+                        state -> "DELETED".equals(state.getAsString("state")));
+                timesTriggered = deletedState.getNumber("timesTriggered").longValue();
+
+                // The reinitialization reads the trigger states using a search, so make sure that the search finds the state DELETED
+                client.admin().indices().prepareRefresh(triggerStateIndex).get();
+            }
+
+            awaitTriggeredMoreThan(client, triggerStateIndex, timesTriggered);
+        } finally {
+            if (scheduler != null) {
+                scheduler.shutdown();
+            }
+        }
+    }
+
+    /**
+     * Polls the trigger state document with the given id using a realtime get until it matches the given condition.
+     */
+    private static DocNode awaitTriggerStateMatching(Client client, String index, String id, String description, Predicate<DocNode> condition)
+            throws Exception {
+        long deadline = System.currentTimeMillis() + 30_000;
+        DocNode lastState = null;
+
+        do {
+            lastState = DocNode.wrap(client.get(new GetRequest(index, id)).actionGet().getSourceAsMap());
+
+            if (condition.test(lastState)) {
+                return lastState;
+            }
+
+            Thread.sleep(50);
+        } while (System.currentTimeMillis() < deadline);
+
+        throw new AssertionError("Trigger state " + index + "/" + id + " did not become " + description + " within timeout; last state: " + lastState);
     }
 
     @Ignore("Only for manual testing")

@@ -1840,6 +1840,9 @@ public class IndexJobStateStore<JobType extends com.floragunn.searchsupport.jobs
         case ACQUIRED:
         case BLOCKED:
         case WAITING:
+        case DELETED:
+            // DELETED: Trigger states are only loaded for triggers of existing jobs, so this trigger is not deleted. triggersFired()
+            // also persists this state if a trigger that was acquired before fires while the job store is being reinitialized.
             if (internalOperableTrigger.getNextFireTime() == null) {
                 internalOperableTrigger.computeFirstFireTime(null);
             }
