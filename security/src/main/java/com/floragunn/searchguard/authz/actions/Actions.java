@@ -242,6 +242,11 @@ public class Actions {
                 .uses(new Resource(ASYNC_SEARCH_RESOURCE_TYPE, objectAttr("id"))
                         .ownerCheckBypassPermission("indices:searchguard:async_search/_all_owners"));
 
+        // An ES|QL dataset makes the data source it refers to - and the credentials stored there - available for reading
+        // the resource the dataset names. Index privileges on the name of the dataset are thus not sufficient for creating it.
+        indexLike("indices:admin/esql/dataset/put") //
+                .requiresAdditionalPrivileges(always(), "cluster:admin/esql/dataset/authorize_datasource");
+
         cluster("cluster:monitor/main");
         cluster("cluster:monitor/nodes/info");
         cluster("cluster:monitor/remote/info");
@@ -273,7 +278,9 @@ public class Actions {
 
         cluster("cluster:admin/snapshot/restore")//
                 .requestType(RestoreSnapshotRequest.class)//
-                .requiresAdditionalPrivileges(always(), "indices:admin/create", "indices:data/write/index");
+                .requiresAdditionalPrivileges(always(), "indices:admin/create", "indices:data/write/index")
+                // restore_over_existing replaces indices which exist and are open; without it, these have to be closed or deleted before
+                .requiresAdditionalPrivileges(RestoreSnapshotRequest::restoreOverExisting, "indices:admin/delete");
 
         cluster("cluster:admin/snapshot/status");
 

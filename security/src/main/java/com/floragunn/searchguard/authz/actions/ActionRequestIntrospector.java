@@ -54,7 +54,9 @@ import org.elasticsearch.action.get.MultiGetRequest;
 import org.elasticsearch.action.index.IndexRequest;
 import org.elasticsearch.action.search.SearchContextId;
 import org.elasticsearch.cluster.metadata.DataStreamAction;
+import org.elasticsearch.cluster.metadata.DatasetMetadata;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.regex.Regex;
 import org.elasticsearch.action.search.ClearScrollRequest;
 import org.elasticsearch.action.search.MultiSearchRequest;
 import org.elasticsearch.action.search.SearchRequest;
@@ -262,7 +264,20 @@ public class ActionRequestIntrospector {
                 return new ActionRequestInfo((IndicesRequest) request, IndicesRequestInfo.Scope.ANY_DISTINCT);
             } else {
                 // request instanceof IndicesRequest
-                return new ActionRequestInfo((IndicesRequest) request, IndicesRequestInfo.Scope.ANY);
+                IndicesRequest indicesRequest = (IndicesRequest) request;
+
+                if (action.name().startsWith("indices:admin/esql/dataset/") || "indices:data/read/esql/resolve_datasets".equals(action.name())) {
+                    // ES|QL datasets are neither indices, aliases nor data streams; the index resolution of Search Guard does not know them.
+                    // Thus, it can neither expand wildcards to datasets nor reduce a request to the datasets a user is authorized for.
+                    // We determine the names the request refers to here and require privileges for each of them.
+                    List<String> names = namesAndMatchingDatasets(indicesRequest);
+
+                    if (!names.isEmpty()) {
+                        return new ActionRequestInfo(names, EXACT, IndicesRequestInfo.Scope.ANY);
+                    }
+                }
+
+                return new ActionRequestInfo(indicesRequest, IndicesRequestInfo.Scope.ANY);
             }
         } else if (request instanceof CompositeIndicesRequest) {
 
@@ -1095,6 +1110,45 @@ public class ActionRequestIntrospector {
                 return includeDataStreams;
             }
         }
+    }
+
+    /**
+     * Returns the names an ES|QL dataset request refers to without wildcards, and the names of the datasets its wildcards
+     * match. Indices, aliases and data streams matched by the wildcards are not part of the result; the dataset actions
+     * do not operate on these.
+     */
+    private List<String> namesAndMatchingDatasets(IndicesRequest request) {
+        Set<String> datasets = metaDataSupplier.get().esMetadata().getProject().custom(DatasetMetadata.TYPE, DatasetMetadata.EMPTY).datasets()
+                .keySet();
+        String[] indices = request.indices();
+
+        if (indices == null || indices.length == 0) {
+            return new ArrayList<>(datasets);
+        }
+
+        List<String> result = new ArrayList<>();
+
+        for (String index : indices) {
+            if (index.startsWith("-")) {
+                // Exclusions can only reduce the set of datasets; the name of a dataset cannot start with "-"
+                continue;
+            } else if (Metadata.ALL.equals(index)) {
+                result.addAll(datasets);
+            } else if (!Regex.isSimpleMatchPattern(index)) {
+                result.add(index);
+            } else {
+                // In order to be on the safe side, we require privileges for all datasets if this is not a plain wildcard expression
+                boolean all = index.indexOf(':') != -1 || index.startsWith("<");
+
+                for (String dataset : datasets) {
+                    if (all || Regex.simpleMatch(index, dataset)) {
+                        result.add(dataset);
+                    }
+                }
+            }
+        }
+
+        return result;
     }
 
     private ActionRequestInfo unknownActionRequest() {

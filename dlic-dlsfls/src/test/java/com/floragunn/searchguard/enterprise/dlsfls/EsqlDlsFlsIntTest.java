@@ -76,6 +76,7 @@ public class EsqlDlsFlsIntTest {
     static final TestDataStream DS_LOGS = new TestDataStream("ds_logs", TEST_DATA_DS);
     static final String LOOKUP_INDEX = "dept_info";
     static final String TYPES_INDEX = "types";
+    static final String UNMAPPED_INDEX = "logs_unmapped";
     static final String VIEW_COUNT_BY_DEPT = "view_logs_count_by_dept";
     static final String VIEW_IPS = "view_logs_ips";
     static final String VIEW_LOCS = "view_logs_locs";
@@ -165,6 +166,13 @@ public class EsqlDlsFlsIntTest {
                                         "wild_" + i, "dt", "2026-01-0" + i + "T00:00:00Z", "ver", "1.2." + i)),
                         isCreated());
             }
+
+            // Index whose mapping covers only dept; the other fields exist only in _source
+            assertThat(client.putJson("/" + UNMAPPED_INDEX, DocNode.of("mappings.dynamic", false, "mappings.properties.dept.type", "keyword")), isOk());
+            assertThat(client.putJson("/" + UNMAPPED_INDEX + "/_doc/1?refresh=true",
+                    DocNode.of("dept", "dept_a_1", "note", "note_1", "source_ip", "10.1.1.1", "source_loc", "Berlin")), isCreated());
+            assertThat(client.putJson("/" + UNMAPPED_INDEX + "/_doc/2?refresh=true",
+                    DocNode.of("dept", "dept_d", "note", "note_2", "source_ip", "10.2.2.2", "source_loc", "Paris")), isCreated());
 
             // Lookup index with one row per department
             assertThat(client.putJson("/" + LOOKUP_INDEX, DocNode.of("settings.index.mode", "lookup", "mappings.properties.dept_key.type", "keyword",
@@ -489,6 +497,79 @@ public class EsqlDlsFlsIntTest {
                 .map((r) -> List.<Object>of(r.get(0), "Department " + r.get(1))).collect(Collectors.toList());
 
         assertThat(query(DEPT_A_USER, esql), json(nodeAt("values", equalTo(expected))));
+    }
+
+    // --- Fields which are only in _source (unmapped_fields)
+
+    /**
+     * With unmapped_fields set to LOAD or LOAD_ALL, ES|QL reads fields which are not in the mapping from _source.
+     * DLS, FLS and field masking must apply to these values as well.
+     */
+    @Test
+    public void unmappedFields_loadAll() throws Exception {
+        String esql = "SET unmapped_fields=\"LOAD_ALL\"; FROM " + UNMAPPED_INDEX + " | SORT dept | LIMIT 10";
+
+        GenericRestClient.HttpResponse response = query(ADMIN, esql);
+        assertThat(response.getBody(), response, isOk());
+        assertThat(response.getBody(), response,
+                json(nodeAt("values[*][1]", equalTo(List.of(Map.of("note", "note_1", "source_ip", "10.1.1.1", "source_loc", "Berlin"),
+                        Map.of("note", "note_2", "source_ip", "10.2.2.2", "source_loc", "Paris"))))));
+
+        response = query(EXCLUDE_IP_USER, esql);
+        assertThat(response.getBody(), response, isOk());
+        assertThat(response.getBody(), response, json(nodeAt("values[*][1]",
+                equalTo(List.of(Map.of("note", "note_1", "source_loc", "Berlin"), Map.of("note", "note_2", "source_loc", "Paris"))))));
+
+        response = query(INCLUDE_LOC_USER, esql);
+        assertThat(response.getBody(), response, isOk());
+        assertThat(response.getBody(), response,
+                json(nodeAt("values[*][1]", equalTo(List.of(Map.of("source_loc", "Berlin"), Map.of("source_loc", "Paris"))))));
+
+        response = query(HASHED_IP_USER, esql);
+        assertThat(response.getBody(), response, isOk());
+        assertThat(response.getBody(), response, json(nodeAt("values[*][1].source_ip", everyItem(matchesPattern(HEX_HASH)))));
+        assertThat(response.getBody(), response, json(nodeAt("values[*][1].source_loc", equalTo(List.of("Berlin", "Paris")))));
+
+        response = query(COMBINED_USER, esql);
+        assertThat(response.getBody(), response, isOk());
+        assertThat(response.getBody(), response, json(nodeAt("values[*][0]", equalTo(List.of("dept_a_1")))));
+        assertThat(response.getBody(), response, json(nodeAt("values[0][1].note", equalTo("note_1"))));
+        assertThat(response.getBody(), response, json(nodeAt("values[0][1].source_loc", matchesPattern(HEX_HASH))));
+        assertThat(response.getBody(), not(containsString("source_ip")));
+    }
+
+    @Test
+    public void unmappedFields_load() throws Exception {
+        String esql = "SET unmapped_fields=\"LOAD\"; FROM " + UNMAPPED_INDEX + " | KEEP dept, source_ip, source_loc, note | SORT dept | LIMIT 10";
+
+        GenericRestClient.HttpResponse response = query(ADMIN, esql);
+        assertThat(response.getBody(), response, isOk());
+        assertThat(response.getBody(), response, json(nodeAt("values",
+                equalTo(List.of(List.of("dept_a_1", "10.1.1.1", "Berlin", "note_1"), List.of("dept_d", "10.2.2.2", "Paris", "note_2"))))));
+
+        response = query(EXCLUDE_IP_USER, esql);
+        assertThat(response.getBody(), response, isOk());
+        assertThat(response.getBody(), response, json(nodeAt("values",
+                equalTo(List.of(Arrays.asList("dept_a_1", null, "Berlin", "note_1"), Arrays.asList("dept_d", null, "Paris", "note_2"))))));
+
+        response = query(INCLUDE_LOC_USER, esql);
+        assertThat(response.getBody(), response, isOk());
+        assertThat(response.getBody(), response, json(
+                nodeAt("values", equalTo(List.of(Arrays.asList("dept_a_1", null, "Berlin", null), Arrays.asList("dept_d", null, "Paris", null))))));
+
+        response = query(HASHED_IP_USER, esql);
+        assertThat(response.getBody(), response, isOk());
+        assertThat(response.getBody(), response, json(nodeAt("values[*][1]", everyItem(matchesPattern(HEX_HASH)))));
+
+        // A hidden or masked value cannot be probed with a filter either
+        String filter = "SET unmapped_fields=\"LOAD\"; FROM " + UNMAPPED_INDEX + " | WHERE source_ip == \"10.1.1.1\" | STATS c = COUNT(*)";
+        assertThat(query(ADMIN, filter), json(nodeAt("values[0][0]", equalTo(1))));
+        assertThat(query(EXCLUDE_IP_USER, filter), json(nodeAt("values[0][0]", equalTo(0))));
+        assertThat(query(HASHED_IP_USER, filter), json(nodeAt("values[0][0]", equalTo(0))));
+
+        response = query(DEPT_A_USER, esql);
+        assertThat(response.getBody(), response, isOk());
+        assertThat(response.getBody(), response, json(nodeAt("values", equalTo(List.of(List.of("dept_a_1", "10.1.1.1", "Berlin", "note_1"))))));
     }
 
     // --- Combined

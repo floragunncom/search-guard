@@ -77,6 +77,13 @@ public class AttributedHttpRequest implements HttpRequest {
     }
 
     @Override
+    public String getScheme() {
+        // Elasticsearch derives the scheme from its own TLS configuration, which is always "no TLS" here,
+        // because Search Guard adds the TLS handler to the pipeline itself.
+        return sslHandler != null ? "https" : httpRequest.getScheme();
+    }
+
+    @Override
     public HttpBody body() {
         return httpRequest.body();
     }

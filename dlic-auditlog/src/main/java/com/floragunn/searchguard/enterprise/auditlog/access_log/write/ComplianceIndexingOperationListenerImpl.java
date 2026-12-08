@@ -16,6 +16,7 @@ package com.floragunn.searchguard.enterprise.auditlog.access_log.write;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.elasticsearch.cluster.routing.SplitShardCountSummary;
 import org.elasticsearch.index.IndexService;
 import org.elasticsearch.index.engine.Engine.Delete;
 import org.elasticsearch.index.engine.Engine.DeleteResult;
@@ -88,8 +89,8 @@ public final class ComplianceIndexingOperationListenerImpl implements IndexingOp
     
             if (shard.isReadAllowed()) {
                 try {
-                    final GetResult getResult = shard.getService().getForUpdate(index.id(),
-                            index.getIfSeqNo(), index.getIfPrimaryTerm(), FetchSourceContext.FETCH_SOURCE);
+                    final GetResult getResult = shard.getService().getForUpdate(index.id(), index.routing(),
+                            index.getIfSeqNo(), index.getIfPrimaryTerm(), FetchSourceContext.FETCH_SOURCE, SplitShardCountSummary.UNSET);
     
                     if (getResult.isExists()) {
                         threadContext.set(new Context(getResult));
