@@ -29,7 +29,7 @@ import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.elasticsearch.ElasticsearchSecurityException;
-import org.elasticsearch.action.ActionRequest;
+import org.elasticsearch.transport.TransportRequest;
 import org.elasticsearch.action.admin.cluster.snapshots.restore.RestoreSnapshotRequest;
 import org.elasticsearch.action.bulk.BulkRequest;
 import org.elasticsearch.action.bulk.BulkShardRequest;
@@ -208,7 +208,7 @@ public class PrivilegesEvaluator implements ComponentStateProvider {
         return actionAuthorization.get() != null;
     }
 
-    public PrivilegesEvaluationResult evaluate(User user, ImmutableSet<String> mappedRoles, String action0, ActionRequest request, Task task,
+    public PrivilegesEvaluationResult evaluate(User user, ImmutableSet<String> mappedRoles, String action0, TransportRequest request, Task task,
             PrivilegesEvaluationContext context, SpecialPrivilegesEvaluationContext specialPrivilegesEvaluationContext) {
 
         if (!isInitialized()) {
@@ -357,7 +357,7 @@ public class PrivilegesEvaluator implements ComponentStateProvider {
     }
 
     private PrivilegesEvaluationResult evaluateIndexPrivileges(User user, Action action, ImmutableSet<Action> requiredPermissions,
-            ActionRequest request, Task task, ActionRequestInfo actionRequestInfo, ImmutableSet<String> mappedRoles, AuthorizationConfig authzConfig,
+            TransportRequest request, Task task, ActionRequestInfo actionRequestInfo, ImmutableSet<String> mappedRoles, AuthorizationConfig authzConfig,
             ActionAuthorization actionAuthorization, SpecialPrivilegesEvaluationContext specialPrivilegesEvaluationContext,
             PrivilegesEvaluationContext context) throws PrivilegesEvaluationException {
 
@@ -394,6 +394,24 @@ public class PrivilegesEvaluator implements ComponentStateProvider {
 
                     return result;
                 }
+            }
+        }
+
+        if (Actions.ESQL_QUERY_ACTION.equals(action.name())) {
+            // The top level ES|QL request does not reference the indices it reads; these are only known to the
+            // sub-requests, which are checked separately (see ActionRequestIntrospector). The index privilege evaluation
+            // below therefore has nothing to check and grants the request, which would let every authenticated user run
+            // queries which read no index at all, such as ROW or SHOW INFO. As X-Pack security does, we require the
+            // privilege on at least one index pattern for these.
+            PrivilegesEvaluationResult result = actionAuthorization.hasIndexPermissionForAnyIndex(context, action);
+
+            if (result.getStatus() != Status.OK) {
+                if (log.isEnabled(Level.INFO)) {
+                    log.info("### No index privileges for " + action + " on any index pattern (" + request.getClass().getName() + ")\nUser: " + user
+                            + "\nRoles: " + mappedRoles + "\n" + result);
+                }
+
+                return result;
             }
         }
 
@@ -512,7 +530,7 @@ public class PrivilegesEvaluator implements ComponentStateProvider {
     }
 
     private PrivilegesEvaluationResult evaluateAdditionalPrivileges(User user, Action action, ImmutableSet<Action> additionalPrivileges,
-            ActionRequest request, Task task, ActionRequestInfo actionRequestInfo, ImmutableSet<String> mappedRoles, AuthorizationConfig authzConfig,
+            TransportRequest request, Task task, ActionRequestInfo actionRequestInfo, ImmutableSet<String> mappedRoles, AuthorizationConfig authzConfig,
             ActionAuthorization actionAuthorization, SpecialPrivilegesEvaluationContext specialPrivilegesEvaluationContext,
             PrivilegesEvaluationContext context) throws PrivilegesEvaluationException {
 
@@ -719,7 +737,7 @@ public class PrivilegesEvaluator implements ComponentStateProvider {
 
     }
 
-    private boolean checkDocWhitelistHeader(User user, String action, ActionRequest request) {
+    private boolean checkDocWhitelistHeader(User user, String action, TransportRequest request) {
         String docWhitelistHeader = threadContext.getHeader(ConfigConstants.SG_DOC_WHITELST_HEADER);
 
         if (docWhitelistHeader == null) {

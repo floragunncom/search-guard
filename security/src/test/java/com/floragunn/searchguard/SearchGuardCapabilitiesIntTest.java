@@ -17,6 +17,13 @@
 
 package com.floragunn.searchguard;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
+
+import java.time.Duration;
 import java.util.Collections;
 
 import org.elasticsearch.cluster.service.ClusterService;
@@ -24,6 +31,7 @@ import org.junit.ClassRule;
 import org.junit.Test;
 
 import com.floragunn.searchguard.test.helper.cluster.LocalCluster;
+import com.floragunn.searchsupport.junit.AsyncAssert;
 
 public class SearchGuardCapabilitiesIntTest {
 
@@ -35,5 +43,44 @@ public class SearchGuardCapabilitiesIntTest {
         ClusterService clusterService = cluster.getInjectable(ClusterService.class);
         
         SearchGuardCapabilities capabilities = new SearchGuardCapabilities(Collections.emptyList(), clusterService, cluster.getInternalNodeClient());
+
+        // The capabilities of the Search Guard core are present even if no module provides capabilities
+        assertThat(capabilities.getCapabilities(), hasItem(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ));
+
+        // This instance has just been created, so it has not retrieved the capabilities of the other nodes of the cluster
+        // yet. A capability must not be reported as supported by all nodes as long as the capabilities of a node are
+        // unknown, as features which require the support of all nodes would be used too early.
+        assertThat(capabilities.hasCapability(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ), is(false));
+        assertThat(capabilities.getNamesOfNodesWithUnknownCapabilities(), not(empty()));
+    }
+
+    /**
+     * The capabilities of the other nodes are retrieved when they join the cluster. A node which does not answer then
+     * must not stay unknown until the next change of the cluster membership, as that would keep features which require
+     * the support of all nodes unavailable. The instance created here has missed the join of every other node, which is
+     * the same situation; the capabilities must thus be retrieved without any further cluster state change.
+     */
+    @Test
+    public void capabilitiesOfUnknownNodesAreRetrievedAgain() throws Exception {
+        ClusterService clusterService = cluster.getInjectable(ClusterService.class);
+
+        SearchGuardCapabilities capabilities = new SearchGuardCapabilities(Collections.emptyList(), clusterService, cluster.getInternalNodeClient());
+
+        assertThat(capabilities.hasCapability(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ), is(false));
+
+        AsyncAssert.awaitAssert("The capabilities of all nodes become known", //
+                () -> capabilities.hasCapability(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ), Duration.ofSeconds(10));
+    }
+
+    /**
+     * Features which require all nodes to support them check the capabilities of the instance which the plugin provides,
+     * see SearchGuardFilter and the ES|QL authorization.
+     */
+    @Test
+    public void coreCapabilitiesOfProvidedInstance() {
+        SearchGuardCapabilities capabilities = cluster.getInjectable(SearchGuardCapabilities.class);
+
+        assertThat(capabilities.hasCapability(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ), is(true));
+        assertThat(capabilities.getCapabilities(), hasItem(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ));
     }
 }

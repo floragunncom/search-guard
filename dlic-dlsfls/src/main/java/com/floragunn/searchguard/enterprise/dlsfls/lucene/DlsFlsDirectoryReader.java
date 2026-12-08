@@ -31,8 +31,11 @@ import org.apache.lucene.util.Bits;
 import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.IOBooleanSupplier;
 import org.apache.lucene.util.automaton.CompiledAutomaton;
+import org.elasticsearch.ElasticsearchStatusException;
 import org.elasticsearch.common.lucene.index.SequentialStoredFieldsLeafReader;
 import org.elasticsearch.index.mapper.FieldNamesFieldMapper;
+import org.elasticsearch.index.mapper.MappedFieldType;
+import org.elasticsearch.rest.RestStatus;
 import org.elasticsearch.indices.IndicesModule;
 
 import com.floragunn.fluent.collections.ImmutableSet;
@@ -75,6 +78,11 @@ public class DlsFlsDirectoryReader extends FilterDirectoryReader {
             private static final Logger log = LogManager.getLogger(FilterLeafReader.class);
 
             private static final ImmutableSet<String> META_FIELDS = ImmutableSet.of(IndicesModule.getBuiltInMetadataFields()).with("_primary_term");
+
+            /**
+             * Field types whose doc values cannot carry a masked (hashed) value, see checkMaskedDocValuesSupported()
+             */
+            private static final ImmutableSet<String> UNSUPPORTED_MASKED_ESQL_TYPES = ImmutableSet.of("ip", "flattened");
 
             private final FieldInfos flsFieldInfos;
             private final DlsFlsActionContext dlsFlsContext;
@@ -299,6 +307,8 @@ public class DlsFlsDirectoryReader extends FilterDirectoryReader {
                     return sortedDocValues;
                 }
 
+                checkMaskedDocValuesSupported(field);
+
                 return new SortedDocValues() {
 
                     @Override
@@ -385,6 +395,8 @@ public class DlsFlsDirectoryReader extends FilterDirectoryReader {
                 if (fieldMasking == null) {
                     return sortedSetDocValues;
                 }
+
+                checkMaskedDocValuesSupported(field);
 
                 return new SortedSetDocValues() {
 
@@ -478,6 +490,36 @@ public class DlsFlsDirectoryReader extends FilterDirectoryReader {
                 }
             }
             
+            /**
+             * Field masking replaces values by a hash. Regular searches read masked values from _source and are not
+             * affected. ES|QL, however, reads the doc values and hands them to a decoder of the field's type, and the hash
+             * is not a valid encoding for some types: for ip, Elasticsearch aborts the response while writing it, which
+             * closes the HTTP connection without any response at all; for flattened, where the doc values contain the
+             * key/value pairs, the reader fails with an internal error. Thus, we fail early with a meaningful error.
+             *
+             * Other types are unproblematic: masked values of keyword and version fields are passed through as the hash,
+             * and for types whose doc values are not strings (date, boolean, geo_point, geo_shape, wildcard, ...) the
+             * values are hidden entirely, as the respective overrides of this reader return null for masked fields. Those
+             * queries yield a null column.
+             */
+            private void checkMaskedDocValuesSupported(String field) {
+                String action = getRuntimeActionName();
+
+                if (action == null || !action.startsWith("indices:data/read/esql")) {
+                    return;
+                }
+
+                MappedFieldType fieldType = dlsFlsContext.getIndexService().mapperService().fieldType(field);
+
+                if (fieldType != null && UNSUPPORTED_MASKED_ESQL_TYPES.contains(fieldType.typeName())) {
+                    throw new ElasticsearchStatusException(
+                            "Field masking for fields of type " + fieldType.typeName()
+                                    + " is currently not supported for ES|QL queries; field: " + field + ", index: "
+                                    + dlsFlsContext.getIndexService().index().getName(),
+                            RestStatus.BAD_REQUEST);
+                }
+            }
+
             private boolean applyDlsHere() {
                 if (isSuggest()) {
                     return true;
