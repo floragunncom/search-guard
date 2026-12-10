@@ -564,32 +564,36 @@ public class DataStreamFailureStoreAuthorizationReadOnlyIntTests {
     @Test
     public void search_staticIndicies_negation() throws Exception {
         try (GenericRestClient restClient = cluster.getRestClient(user)) {
+            // ES 8: a non-wildcard exclusion like -ds_b1 is treated as a literal index name (ignored due to ignore_unavailable), not as an exclusion
             HttpResponse httpResponse = restClient.get("ds_a1,ds_a2,ds_b1,-ds_b1/_search?size=1000&ignore_unavailable=true");
-            assertThat(httpResponse, containsExactly(ds_a1.dataOnly(), ds_a2.dataOnly()).at("hits.hits[*]._index").but(user.indexMatcher("read")).whenEmpty(200));
+            assertThat(httpResponse, containsExactly(ds_a1.dataOnly(), ds_a2.dataOnly(), ds_b1.dataOnly()).at("hits.hits[*]._index").but(user.indexMatcher("read")).whenEmpty(200));
         }
     }
 
     @Test
     public void search_staticIndicies_negation_fsAccess() throws Exception {
         try (GenericRestClient restClient = cluster.getRestClient(user)) {
+            // ES 8: a non-wildcard exclusion like -ds_b1 is treated as a literal index name (ignored due to ignore_unavailable), not as an exclusion
             HttpResponse httpResponse = restClient.get("ds_a1::failures,ds_a2::failures,ds_b1::failures,-ds_b1::failures/_search?size=1000&ignore_unavailable=true");
-            assertThat(httpResponse, containsExactly(ds_a1.failureOnly(), ds_a2.failureOnly()).at("hits.hits[*]._index").but(user.indexMatcher("read")).whenEmpty(200));
+            assertThat(httpResponse, containsExactly(ds_a1.failureOnly(), ds_a2.failureOnly(), ds_b1.failureOnly()).at("hits.hits[*]._index").but(user.indexMatcher("read")).whenEmpty(200));
         }
     }
 
     @Test
     public void search_staticIndicies_negation_dataAccess() throws Exception {
         try (GenericRestClient restClient = cluster.getRestClient(user)) {
+            // ES 8: a non-wildcard exclusion like -ds_b1 is treated as a literal index name (ignored due to ignore_unavailable), not as an exclusion
             HttpResponse httpResponse = restClient.get("ds_a1::data,ds_a2::data,ds_b1::data,-ds_b1::data/_search?size=1000&ignore_unavailable=true");
-            assertThat(httpResponse, containsExactly(ds_a1.dataOnly(), ds_a2.dataOnly()).at("hits.hits[*]._index").but(user.indexMatcher("read")).whenEmpty(200));
+            assertThat(httpResponse, containsExactly(ds_a1.dataOnly(), ds_a2.dataOnly(), ds_b1.dataOnly()).at("hits.hits[*]._index").but(user.indexMatcher("read")).whenEmpty(200));
         }
     }
 
     @Test
     public void search_staticIndicies_negation_dataAndFsAccess() throws Exception {
         try (GenericRestClient restClient = cluster.getRestClient(user)) {
+            // ES 8: a non-wildcard exclusion like -ds_b1 is treated as a literal index name (ignored due to ignore_unavailable), not as an exclusion
             HttpResponse httpResponse = restClient.get("ds_a1,ds_a2::failures,ds_b1::failures,-ds_b1::failures/_search?size=1000&ignore_unavailable=true");
-            assertThat(httpResponse, containsExactly(ds_a1.dataOnly(), ds_a2.failureOnly()).at("hits.hits[*]._index").but(user.indexMatcher("read")).whenEmpty(200));
+            assertThat(httpResponse, containsExactly(ds_a1.dataOnly(), ds_a2.failureOnly(), ds_b1.failureOnly()).at("hits.hits[*]._index").but(user.indexMatcher("read")).whenEmpty(200));
         }
     }
 
@@ -1885,9 +1889,10 @@ public class DataStreamFailureStoreAuthorizationReadOnlyIntTests {
     @Test
     public void field_caps_staticIndices_negation() throws Exception {
         try (GenericRestClient restClient = cluster.getRestClient(user)) {
+            // ES 8: a non-wildcard exclusion like -ds_b1 is treated as a literal index name (ignored due to ignore_unavailable), not as an exclusion
             HttpResponse httpResponse = restClient.get("ds_a1,ds_a2,ds_b1,-ds_b1/_field_caps?fields=*&ignore_unavailable=true");
             assertThat(httpResponse,
-                    containsExactly(ds_a1.dataOnly(), ds_a2.dataOnly()).at("indices").but(user.indexMatcher("read")).whenEmpty(200));
+                    containsExactly(ds_a1.dataOnly(), ds_a2.dataOnly(), ds_b1.dataOnly()).at("indices").but(user.indexMatcher("read")).whenEmpty(200));
 
         }
     }
@@ -1895,27 +1900,30 @@ public class DataStreamFailureStoreAuthorizationReadOnlyIntTests {
     @Test
     public void field_caps_staticIndices_negation_fsAccess() throws Exception {
         try (GenericRestClient restClient = cluster.getRestClient(user)) {
+            // ES 8: a non-wildcard exclusion like -ds_b1 is treated as a literal index name (ignored due to ignore_unavailable), not as an exclusion
             HttpResponse httpResponse = restClient.get("ds_a1::failures,ds_a2::failures,ds_b1::failures,-ds_b1::failures/_field_caps?fields=*&ignore_unavailable=true");
             assertThat(httpResponse,
-                    containsExactly(ds_a1.failureOnly(), ds_a2.failureOnly()).at("indices").but(user.indexMatcher("read")).whenEmpty(200));
+                    containsExactly(ds_a1.failureOnly(), ds_a2.failureOnly(), ds_b1.failureOnly()).at("indices").but(user.indexMatcher("read")).whenEmpty(200));
         }
     }
 
     @Test
     public void field_caps_staticIndices_negation_dataAccess() throws Exception {
         try (GenericRestClient restClient = cluster.getRestClient(user)) {
+            // ES 8: a non-wildcard exclusion like -ds_b1 is treated as a literal index name (ignored due to ignore_unavailable), not as an exclusion
             HttpResponse httpResponse = restClient.get("ds_a1::data,ds_a2::data,ds_b1::data,-ds_b1::data/_field_caps?fields=*&ignore_unavailable=true");
             assertThat(httpResponse,
-                    containsExactly(ds_a1.dataOnly(), ds_a2.dataOnly()).at("indices").but(user.indexMatcher("read")).whenEmpty(200));
+                    containsExactly(ds_a1.dataOnly(), ds_a2.dataOnly(), ds_b1.dataOnly()).at("indices").but(user.indexMatcher("read")).whenEmpty(200));
         }
     }
 
     @Test
     public void field_caps_staticIndices_negation_dataAndFsAccess() throws Exception {
         try (GenericRestClient restClient = cluster.getRestClient(user)) {
+            // ES 8: a non-wildcard exclusion like -ds_b1 is treated as a literal index name (ignored due to ignore_unavailable), not as an exclusion
             HttpResponse httpResponse = restClient.get("ds_a1,ds_a2::failures,ds_b1,-ds_b1/_field_caps?fields=*&ignore_unavailable=true");
             assertThat(httpResponse,
-                    containsExactly(ds_a1.dataOnly(), ds_a2.failureOnly()).at("indices").but(user.indexMatcher("read")).whenEmpty(200));
+                    containsExactly(ds_a1.dataOnly(), ds_a2.failureOnly(), ds_b1.dataOnly()).at("indices").but(user.indexMatcher("read")).whenEmpty(200));
         }
     }
 
