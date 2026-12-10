@@ -41,7 +41,7 @@ public class SystemIndexAccess {
     }
 
     public boolean isAllowed(Meta.IndexLikeObject index) {
-        return indexNamePredicate.test(index.nameForIndexPatternMatching());
+        return indexNamePredicate.test(index.name());
     }
 
     public boolean isAllowed(String index) {

@@ -195,7 +195,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
     private boolean hasRestrictions(PrivilegesEvaluationContext context, StatefulRules<SingleRule> statefulRules, Meta.Index index)
             throws PrivilegesEvaluationException {
         
-        if (statefulRules != null && statefulRules.covers(index)) {
+        if (statefulRules != null && statefulRules.covers(index.name())) {
             ImmutableCompactSubSet<String> roleWithoutRule = statefulRules.index.indexToRoleWithoutRule.get(index);
 
             if (roleWithoutRule != null && roleWithoutRule.containsAny(context.getMappedRoles())) {
@@ -231,7 +231,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
     private boolean hasRestrictions(PrivilegesEvaluationContext context, StatefulRules<SingleRule> statefulRules, Meta.Alias alias)
             throws PrivilegesEvaluationException {
 
-        if (statefulRules != null && statefulRules.covers(alias)) {
+        if (statefulRules != null && statefulRules.covers(alias.name())) {
             ImmutableCompactSubSet<String> roleWithoutRule = statefulRules.alias.aliasToRoleWithoutRule.get(alias);
 
             if (roleWithoutRule != null && roleWithoutRule.containsAny(context.getMappedRoles())) {
@@ -263,7 +263,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
         }
 
         for (Meta.Alias alias : aliases) {
-            if (statefulRules != null && statefulRules.covers(alias)) {
+            if (statefulRules != null && statefulRules.covers(alias.name())) {
                 ImmutableCompactSubSet<String> roleWithoutRule = statefulRules.alias.aliasToRoleWithoutRule.get(alias);
 
                 if (roleWithoutRule != null && roleWithoutRule.containsAny(context.getMappedRoles())) {
@@ -286,7 +286,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
 
     private boolean hasRestrictions(PrivilegesEvaluationContext context, StatefulRules<SingleRule> statefulRules, Meta.DataStream dataStream)
             throws PrivilegesEvaluationException {
-        if (statefulRules != null && statefulRules.covers(dataStream)) {
+        if (statefulRules != null && statefulRules.covers(dataStream.name())) {
             ImmutableCompactSubSet<String> roleWithoutRule = statefulRules.dataStream.dataStreamToRoleWithoutRule.get(dataStream);
 
             if (roleWithoutRule != null && roleWithoutRule.containsAny(context.getMappedRoles())) {
@@ -351,7 +351,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
         Map<String, SingleRule> roleToQueryForIndex = null;
         Map<String, SingleRule> roleToQueryForDataStream = null;
         
-        if (statefulRules != null && !statefulRules.covers(index)) {
+        if (statefulRules != null && !statefulRules.covers(index.name())) {
             // if the stateful rules do not cover the index, we won't use it. Slower static rules will be used as fallback instead.
             statefulRules = null;
         }
@@ -416,7 +416,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                 // Only when we have no stateful information, we also check the simple index patterns
 
                 Pattern indexPatternWithoutRule = this.staticIndexRules.rolesToIndexPatternWithoutRule.get(role);
-                if (indexPatternWithoutRule != null && indexPatternWithoutRule.matches(index.nameForIndexPatternMatching())) {
+                if (indexPatternWithoutRule != null && indexPatternWithoutRule.matches(index.name())) {
                     return unrestricted();
                 }
 
@@ -425,7 +425,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                     for (Map.Entry<Pattern, SingleRule> entry : indexPatternToRule.entrySet()) {
                         Pattern pattern = entry.getKey();
 
-                        if (pattern.matches(index.nameForIndexPatternMatching())) {
+                        if (pattern.matches(index.name())) {
                             rules.add(entry.getValue());
                         }
                     }
@@ -440,7 +440,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                     try {
                         Pattern pattern = context.getRenderedPattern(indexPatternTemplate.getTemplate());
 
-                        if (pattern.matches(index.nameForIndexPatternMatching()) && !indexPatternTemplate.getExclusions().matches(index.nameForIndexPatternMatching())) {
+                        if (pattern.matches(index.name()) && !indexPatternTemplate.getExclusions().matches(index.name())) {
                             return unrestricted();
                         }
                     } catch (ExpressionEvaluationException e) {
@@ -457,7 +457,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                     try {
                         Pattern pattern = context.getRenderedPattern(entry.getKey().getTemplate());
 
-                        if (pattern.matches(index.nameForIndexPatternMatching()) && !entry.getKey().getExclusions().matches(index.nameForIndexPatternMatching())) {
+                        if (pattern.matches(index.name()) && !entry.getKey().getExclusions().matches(index.name())) {
                             rules.add(entry.getValue());
                         }
                     } catch (ExpressionEvaluationException e) {
@@ -474,7 +474,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                     try {
                         Pattern pattern = context.getRenderedDateMathExpression(dateMathExpression.getDateMathExpression());
 
-                        if (pattern.matches(index.nameForIndexPatternMatching()) && !dateMathExpression.getExclusions().matches(index.nameForIndexPatternMatching())) {
+                        if (pattern.matches(index.name()) && !dateMathExpression.getExclusions().matches(index.name())) {
                             return unrestricted();
                         }
                     } catch (ExpressionEvaluationException e) {
@@ -507,7 +507,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                     // then come via the backing indices
 
                     Pattern dataStreamPatternWithoutRule = this.staticDataStreamRules.rolesToIndexPatternWithoutRule.get(role);
-                    if (dataStreamPatternWithoutRule != null && dataStreamPatternWithoutRule.matches(parentDataStream.nameForIndexPatternMatching())) {
+                    if (dataStreamPatternWithoutRule != null && dataStreamPatternWithoutRule.matches(parentDataStream.name())) {
                         return unrestricted();
                     }
 
@@ -516,7 +516,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                         for (Map.Entry<Pattern, SingleRule> entry : dataStreamPatternToRule.entrySet()) {
                             Pattern pattern = entry.getKey();
 
-                            if (pattern.matches(parentDataStream.nameForIndexPatternMatching())) {
+                            if (pattern.matches(parentDataStream.name())) {
                                 rules.add(entry.getValue());
                             }
                         }
@@ -531,7 +531,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                         try {
                             Pattern pattern = context.getRenderedPattern(indexPatternTemplate.getTemplate());
 
-                            if (pattern.matches(parentDataStream.nameForIndexPatternMatching()) && !indexPatternTemplate.getExclusions().matches(parentDataStream.nameForIndexPatternMatching())) {
+                            if (pattern.matches(parentDataStream.name()) && !indexPatternTemplate.getExclusions().matches(parentDataStream.name())) {
                                 return unrestricted();
                             }
                         } catch (ExpressionEvaluationException e) {
@@ -548,7 +548,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                         try {
                             Pattern pattern = context.getRenderedPattern(entry.getKey().getTemplate());
 
-                            if (pattern.matches(parentDataStream.nameForIndexPatternMatching()) && !entry.getKey().getExclusions().matches(parentDataStream.nameForIndexPatternMatching())) {
+                            if (pattern.matches(parentDataStream.name()) && !entry.getKey().getExclusions().matches(parentDataStream.name())) {
                                 rules.add(entry.getValue());
                             }
                         } catch (ExpressionEvaluationException e) {
@@ -634,7 +634,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
 
                 if (aliasPatternWithoutRule != null) {
                     for (Meta.Alias alias : indexLike.parentAliases()) {
-                        if (aliasPatternWithoutRule.matches(alias.nameForIndexPatternMatching())) {
+                        if (aliasPatternWithoutRule.matches(alias.name())) {
                             return true;
                         }
                     }
@@ -654,7 +654,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                             try {
                                 Pattern pattern = context.getRenderedPattern(indexPatternTemplate.getTemplate());
 
-                                if (pattern.matches(alias.nameForIndexPatternMatching()) && !indexPatternTemplate.getExclusions().matches(alias.nameForIndexPatternMatching())) {
+                                if (pattern.matches(alias.name()) && !indexPatternTemplate.getExclusions().matches(alias.name())) {
                                     return true;
                                 }
                             } catch (ExpressionEvaluationException e) {
@@ -674,7 +674,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                 if (aliasPatternToRule != null) {
                     for (Meta.Alias alias : indexLike.parentAliases()) {
                         for (Map.Entry<Pattern, SingleRule> entry : aliasPatternToRule.entrySet()) {
-                            if (entry.getKey().matches(alias.nameForIndexPatternMatching())) {
+                            if (entry.getKey().matches(alias.name())) {
                                 rulesSink.add(entry.getValue());
                             }
                         }
@@ -693,7 +693,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                             try {
                                 Pattern pattern = context.getRenderedPattern(entry.getKey().getTemplate());
 
-                                if (pattern.matches(alias.nameForIndexPatternMatching()) && !entry.getKey().getExclusions().matches(alias.nameForIndexPatternMatching())) {
+                                if (pattern.matches(alias.name()) && !entry.getKey().getExclusions().matches(alias.name())) {
                                     rulesSink.add(entry.getValue());
                                 }
                             } catch (ExpressionEvaluationException e) {
@@ -841,7 +841,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
             for (String role : context.getMappedRoles()) {
                 Pattern pattern = this.rolesToIndexPatternWithoutRule.get(role);
 
-                if (pattern != null && pattern.matches(indexLike.nameForIndexPatternMatching())) {
+                if (pattern != null && pattern.matches(indexLike.name())) {
                     return true;
                 }
             }
@@ -861,7 +861,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                         try {
                             Pattern pattern = context.getRenderedPattern(indexPatternTemplate.getTemplate());
 
-                            if (pattern.matches(indexLike.nameForIndexPatternMatching()) && !indexPatternTemplate.getExclusions().matches(indexLike.nameForIndexPatternMatching())) {
+                            if (pattern.matches(indexLike.name()) && !indexPatternTemplate.getExclusions().matches(indexLike.name())) {
                                 return true;
                             }
                         } catch (ExpressionEvaluationException e) {
@@ -878,7 +878,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                         try {
                             Pattern pattern = context.getRenderedDateMathExpression(dateMathExpression.getDateMathExpression());
                             
-                            if (pattern.matches(indexLike.nameForIndexPatternMatching()) && !dateMathExpression.getExclusions().matches(indexLike.nameForIndexPatternMatching())) {
+                            if (pattern.matches(indexLike.name()) && !dateMathExpression.getExclusions().matches(indexLike.name())) {
                                 return true;
                             }
                         } catch (ExpressionEvaluationException e) {
@@ -911,8 +911,8 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
             this.componentState.addParts(this.index.getComponentState(), this.alias.getComponentState(), this.dataStream.getComponentState());
         }
 
-        boolean covers(Meta.IndexLikeObject indexLike) {
-            return this.indexMetadata.getIndexOrLike(indexLike.name()) != null;
+        boolean covers(String index) {
+            return this.indexMetadata.getIndexOrLike(index) != null;
         }
 
         static class Index<SingleRule> implements ComponentStateProvider {
@@ -962,11 +962,11 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                             SingleRule rule = this.roleToRule(indexPermissions);
 
                             if (rule != null) {
-                                for (Meta.Index index : indexPattern.iterateMatching(indexMetadata.indices(), Meta.Index::nameForIndexPatternMatching)) {
+                                for (Meta.Index index : indexPattern.iterateMatching(indexMetadata.indices(), Meta.Index::name)) {
                                     indexToRoleToRule.get(index).put(roleName, rule);
                                 }
                             } else {
-                                for (Meta.Index index : indexPattern.iterateMatching(indexMetadata.indices(), Meta.Index::nameForIndexPatternMatching)) {
+                                for (Meta.Index index : indexPattern.iterateMatching(indexMetadata.indices(), Meta.Index::name)) {
                                     indexToRoleWithoutRule.get(index).add(roleName);
                                 }
                             }
@@ -983,7 +983,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                             SingleRule rule = this.roleToRule(aliasPermissions);
 
                             if (rule != null) {
-                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::nameForIndexPatternMatching)) {
+                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::name)) {
                                     alias.members().forEach((member) -> {
                                         if (member instanceof Meta.Index) {
                                             indexToRoleToRule.get((Meta.Index) member).put(roleName, rule);
@@ -992,7 +992,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                                     });
                                 }
                             } else {
-                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::nameForIndexPatternMatching)) {
+                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::name)) {
                                     alias.members().forEach((member) -> {
                                         if (member instanceof Meta.Index) {
                                             indexToRoleWithoutRule.get((Meta.Index) member).add(roleName);
@@ -1081,11 +1081,11 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                             SingleRule rule = this.roleToRule(aliasPermissions);
 
                             if (rule != null) {
-                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::nameForIndexPatternMatching)) {
+                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::name)) {
                                     indexToRoleToQuery.get(alias).put(roleName, rule);
                                 }
                             } else {
-                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::nameForIndexPatternMatching)) {
+                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::name)) {
                                     indexToRoleWithoutQuery.get(alias).add(roleName);
                                 }
                             }
@@ -1170,12 +1170,12 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
 
                             if (rule != null) {
                                 for (Meta.DataStream dataStream : dataStreamPattern.iterateMatching(indexMetadata.dataStreams(),
-                                        Meta.DataStream::nameForIndexPatternMatching)) {
+                                        Meta.DataStream::name)) {
                                     indexToRoleToQuery.get(dataStream).put(roleName, rule);
                                 }
                             } else {
                                 for (Meta.DataStream dataStream : dataStreamPattern.iterateMatching(indexMetadata.dataStreams(),
-                                        Meta.DataStream::nameForIndexPatternMatching)) {
+                                        Meta.DataStream::name)) {
                                     indexToRoleWithoutQuery.get(dataStream).add(roleName);
                                 }
                             }
@@ -1197,7 +1197,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                             SingleRule rule = this.roleToRule(aliasPermissions);
 
                             if (rule != null) {
-                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::nameForIndexPatternMatching)) {
+                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::name)) {
                                     alias.members().forEach((member) -> {
                                         if (member instanceof Meta.DataStream) {
                                             indexToRoleToQuery.get((Meta.DataStream) member).put(roleName, rule);
@@ -1205,7 +1205,7 @@ public abstract class RoleBasedAuthorizationBase<SingleRule, JoinedRule> impleme
                                     });
                                 }
                             } else {
-                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::nameForIndexPatternMatching)) {
+                                for (Meta.Alias alias : aliasPattern.iterateMatching(indexMetadata.aliases(), Meta.Alias::name)) {
                                     alias.members().forEach((member) -> {
                                         if (member instanceof Meta.DataStream) {
                                             indexToRoleWithoutQuery.get((Meta.DataStream) member).add(roleName);
