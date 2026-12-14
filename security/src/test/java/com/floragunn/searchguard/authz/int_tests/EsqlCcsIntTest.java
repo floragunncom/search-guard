@@ -23,12 +23,16 @@ import static com.floragunn.searchguard.test.RestMatchers.isOk;
 import static com.floragunn.searchguard.test.RestMatchers.json;
 import static com.floragunn.searchguard.test.RestMatchers.nodeAt;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 
 import java.net.InetSocketAddress;
 import java.util.List;
+
+import org.apache.http.Header;
 
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
@@ -42,6 +46,7 @@ import com.floragunn.searchguard.test.TestIndexTemplate;
 import com.floragunn.searchguard.test.TestSgConfig;
 import com.floragunn.searchguard.test.TestSgConfig.Role;
 import com.floragunn.searchguard.test.helper.cluster.LocalCluster;
+import com.floragunn.searchguard.authz.EsqlSupport;
 
 /**
  * Cross cluster ES|QL queries, with and without views and data streams.
@@ -62,9 +67,8 @@ import com.floragunn.searchguard.test.helper.cluster.LocalCluster;
  * failure in _clusters.details) with skip_unavailable=true, or the query fails with "Unknown index" (HTTP 400) with
  * skip_unavailable=false. _clusters.details is only included with include_ccs_metadata=true.
  *
- * Upgrade order: as the authorization of the remote part of a query is done by the remote cluster, a remote cluster
- * running a version of Search Guard which does not authorize ES|QL on its data nodes executes that part unauthorized.
- * Remote clusters must therefore be upgraded first, see SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ.
+ * The remote part of a query is sent wrapped in a CapabilityGuardedRequest, so every query in this class also covers
+ * that wrapper. Remote clusters which do not authorize ES|QL refuse it, see EsqlCcsCapabilityIntTest.
  */
 public class EsqlCcsIntTest {
 
@@ -170,6 +174,21 @@ public class EsqlCcsIntTest {
             assertThat(client.putJson("/_cluster/settings", DocNode.of("persistent", DocNode.of("cluster.remote.my_remote.skip_unavailable", skipUnavailable))),
                     isOk());
         }
+    }
+
+    /**
+     * Warnings of the remote part of a query are response headers of the remote cluster; they must survive the hop through
+     * CapabilityGuardedRequest on the remote cluster. TO_INTEGER fails for every product, and as the EVAL directly follows
+     * FROM, it is executed on the remote data node.
+     */
+    @Test
+    public void remoteWarningsArePassedOn() throws Exception {
+        GenericRestClient.HttpResponse response = query(CCS_USER_COORD, "FROM my_remote:r_sales | EVAL n = TO_INTEGER(product) | KEEP product, n");
+
+        assertThat(response, isOk());
+        List<String> warnings = response.getHeaders().stream().filter((h) -> h.getName().equalsIgnoreCase("Warning")).map(Header::getValue)
+                .toList();
+        assertThat(warnings.toString(), warnings, hasItem(containsString("TO_INTEGER")));
     }
 
     @Test

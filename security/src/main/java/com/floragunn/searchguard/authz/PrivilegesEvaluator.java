@@ -397,7 +397,7 @@ public class PrivilegesEvaluator implements ComponentStateProvider {
             }
         }
 
-        if (Actions.ESQL_QUERY_ACTION.equals(action.name())) {
+        if (EsqlSupport.QUERY_ACTION.equals(action.name())) {
             // The top level ES|QL request does not reference the indices it reads; these are only known to the
             // sub-requests, which are checked separately (see ActionRequestIntrospector). The index privilege evaluation
             // below therefore has nothing to check and grants the request, which would let every authenticated user run

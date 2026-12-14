@@ -35,6 +35,7 @@ import com.floragunn.searchguard.test.GenericRestClient;
 import com.floragunn.searchguard.test.TestSgConfig;
 import com.floragunn.searchguard.test.helper.cluster.ClusterConfiguration;
 import com.floragunn.searchguard.test.helper.cluster.LocalCluster;
+import com.floragunn.searchguard.authz.EsqlSupport;
 
 /**
  * ES|QL reads shards via indices:data/read/esql/data requests, which are plain transport requests (not TransportActions).
@@ -48,7 +49,7 @@ import com.floragunn.searchguard.test.helper.cluster.LocalCluster;
  * The data node check is a coarse check: it denies requests which name their indices explicitly and requests the user
  * may not run at all, but it does not restrict the shards of a partially authorized wildcard query, see
  * queryIndexPattern_dataNodeCheckDoesNotRestrictShards and the javadoc of
- * SearchGuardRequestHandler.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS.
+ * EsqlSupport.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS.
  *
  * Partial results: ES|QL allows partial results by default (allow_partial_results=true). A denial by the data node check
  * is thus not fatal for the query; it is recorded as a shard failure of type security_exception under
@@ -181,7 +182,7 @@ public class EsqlMultiNodeAuthorizationIntTest {
      * determined by the coordinating node, so reducing its indices to the authorized ones does not change what is read.
      * This user is granted indices:data/read/esql/search_shards on * but indices:data/read/esql/data only on
      * index_allowed*, so the coordinator includes the shards of index_forbidden and the data nodes read them. See the
-     * javadoc of SearchGuardRequestHandler.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS for why this cannot be fixed on the data
+     * javadoc of EsqlSupport.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS for why this cannot be fixed on the data
      * node and why roles which grant the ES|QL actions uniformly are not affected.
      */
     @Test

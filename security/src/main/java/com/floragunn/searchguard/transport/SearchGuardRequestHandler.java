@@ -59,51 +59,13 @@ import com.floragunn.searchguard.support.HeaderHelper;
 import com.floragunn.searchguard.user.AuthDomainInfo;
 import com.floragunn.searchguard.user.User;
 import com.floragunn.searchsupport.diag.DiagnosticContext;
+import com.floragunn.searchguard.authz.EsqlSupport;
 import org.elasticsearch.transport.AbstractTransportRequest;
 import org.elasticsearch.transport.TransportChannel;
 import org.elasticsearch.transport.TransportRequest;
 import org.elasticsearch.transport.TransportRequestHandler;
 
 public class SearchGuardRequestHandler<T extends TransportRequest> extends SearchGuardSSLRequestHandler<T> {
-
-    /**
-     * Actions which are handled by plain transport request handlers instead of TransportActions. Such requests never pass
-     * SearchGuardFilter (which is an ActionFilter), so privileges are evaluated here, on the receiving node.
-     *
-     * ES|QL sends the shard-level data requests this way. The top-level indices:data/read/esql request does not know
-     * which indices it is going to read (the query might reference views), thus the requests which actually read the
-     * shards are the ones which have to be authorized:
-     *
-     * - indices:data/read/esql/data: Reads the shards of the referenced indices on the data nodes.
-     * - indices:data/read/esql/cluster: Received by a remote cluster for the remote part of a cross cluster query. The remote
-     *   cluster then sends indices:data/read/esql/data requests to its own data nodes, which are checked as well.
-     * - indices:data/read/esql/lookup_from_index: Reads the lookup index of a LOOKUP JOIN on the node holding its shard.
-     * - cluster:monitor/xpack/enrich/esql/resolve_policy: Resolves the enrich policies referenced by ENRICH. This is the only
-     *   request of the ENRICH flow which is executed in the context of the user; the actual lookup in the .enrich-* indices
-     *   is executed by Elasticsearch as internal user (like with X-Pack security, which requires the monitor_enrich cluster
-     *   privilege for the policy resolution).
-     *
-     * What this check can and cannot do: a data node request carries the <b>original index expression of the query</b>
-     * (for instance index_*), not the concrete indices it reads. Its shard list was determined by the coordinating node
-     * and Elasticsearch does not derive the shards from indices() again; replacing the indices of such a request only
-     * rewrites the expression, not what is read. Reducing the indices to the authorized ones - which the privileges
-     * evaluation does for a partially authorized wildcard, as it does for any read action - therefore has no effect on
-     * these requests. In consequence, this check reliably denies requests which the user may not run at all and requests
-     * which name their indices explicitly, while for a partially authorized wildcard it passes the request on. The
-     * restriction of a wildcard query to the authorized indices is done by the coordinating node, whose
-     * indices:data/read/esql/resolve_fields and indices:data/read/esql/search_shards requests are TransportActions and
-     * are thus checked by SearchGuardFilter; only those determine the shard list. A role which grants those actions on
-     * more indices than indices:data/read/esql/data consequently reads the data of the indices it was not granted
-     * indices:data/read/esql/data for. Roles which grant the ES|QL actions uniformly - which all built-in action groups
-     * do - are not affected. X-Pack has the same structure: its index resolution replaces a wildcard with the authorized
-     * names on the coordinating node, and the data node request is not checked again.
-     * See EsqlMultiNodeAuthorizationIntTest.queryIndexPattern_dataNodeCheckDoesNotRestrictShards, which pins this
-     * behaviour.
-     */
-    private static final String ESQL_CLUSTER_ACTION = "indices:data/read/esql/cluster";
-
-    static final ImmutableSet<String> TRANSPORT_LEVEL_AUTHORIZED_ACTIONS = ImmutableSet.of("indices:data/read/esql/data",
-            ESQL_CLUSTER_ACTION, "indices:data/read/esql/lookup_from_index", "cluster:monitor/xpack/enrich/esql/resolve_policy");
 
     protected final Logger actionTrace = LogManager.getLogger("sg_action_trace");
     private final AuditLog auditLog;
@@ -291,13 +253,13 @@ public class SearchGuardRequestHandler<T extends TransportRequest> extends Searc
     }
     
     /**
-     * Evaluates privileges for the actions listed in TRANSPORT_LEVEL_AUTHORIZED_ACTIONS. Returns true if the request may
+     * Evaluates privileges for the actions listed in EsqlSupport.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS. Returns true if the request may
      * proceed. If false is returned, a response has already been sent to the transport channel.
      *
      * Note: This method only sees requests which are sent via TransportService.sendRequest()/sendChildRequest(), as only
      * those are dispatched to a TransportRequestHandler. Requests of TransportActions executed via the node client do not
      * use the transport layer at all; these are authorized by SearchGuardFilter. This is why the top level action
-     * indices:data/read/esql is not listed in TRANSPORT_LEVEL_AUTHORIZED_ACTIONS.
+     * indices:data/read/esql is not listed in EsqlSupport.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS.
      *
      * Note: The SyncAuthorizationFilters provided by modules are intentionally not applied here. DLS/FLS for the ES|QL
      * data requests is enforced on shard level by the DLS/FLS DirectoryReader wrapper.
@@ -309,7 +271,7 @@ public class SearchGuardRequestHandler<T extends TransportRequest> extends Searc
     private boolean authorizeTransportLevel(T request, TransportChannel transportChannel, Task task) {
         String actionName = task.getAction();
 
-        if (!TRANSPORT_LEVEL_AUTHORIZED_ACTIONS.contains(actionName)) {
+        if (!EsqlSupport.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS.contains(actionName)) {
             return true;
         }
 
@@ -348,7 +310,7 @@ public class SearchGuardRequestHandler<T extends TransportRequest> extends Searc
 
             TransportRequest requestToEvaluate = request;
 
-            if (ESQL_CLUSTER_ACTION.equals(actionName) && request instanceof IndicesRequest.Replaceable replaceableRequest) {
+            if (EsqlSupport.CLUSTER_ACTION.equals(actionName) && request instanceof IndicesRequest.Replaceable replaceableRequest) {
                 // ClusterComputeRequest does not declare includeDataStreams(), but cross cluster ES|QL queries can address
                 // data streams. Thus, we evaluate the request as if it would include data streams.
                 requestToEvaluate = new IndicesRequestIncludingDataStreams(replaceableRequest);
@@ -388,7 +350,7 @@ public class SearchGuardRequestHandler<T extends TransportRequest> extends Searc
      * not contain any entry for the query otherwise.
      */
     private void logGrantedPrivilegesIfNotLoggedByCoordinatingCluster(String actionName, T request, Task task) {
-        if (ESQL_CLUSTER_ACTION.equals(actionName)) {
+        if (EsqlSupport.CLUSTER_ACTION.equals(actionName)) {
             auditLog.logGrantedPrivileges(actionName, request, task);
         }
     }

@@ -35,13 +35,14 @@ import com.floragunn.searchguard.test.GenericRestClient;
 import com.floragunn.searchguard.test.TestSgConfig;
 import com.floragunn.searchguard.test.helper.cluster.ClusterConfiguration;
 import com.floragunn.searchguard.test.helper.cluster.LocalCluster;
+import com.floragunn.searchguard.authz.EsqlSupport;
 
 /**
  * Makes sure that the authorization of ES|QL stays complete.
  *
  * ES|QL is authorized in two ways: the requests which are TransportActions pass SearchGuardFilter, while the requests
  * which are plain transport requests are authorized by SearchGuardRequestHandler, which needs to know them by name (see
- * TRANSPORT_LEVEL_AUTHORIZED_ACTIONS). If Elasticsearch introduces a further ES|QL request which reads indices and we do
+ * EsqlSupport.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS). If Elasticsearch introduces a further ES|QL request which reads indices and we do
  * not add it there, it would not be authorized at all.
  *
  * This test executes ES|QL queries which use all features we support and then checks the transport actions which were
@@ -154,15 +155,15 @@ public class EsqlActionCompletenessIntTest {
 
         TreeSet<String> unclassified = new TreeSet<>(observed);
         unclassified.removeAll(AUTHORIZED_BY_ACTION_FILTER);
-        unclassified.removeAll(SearchGuardRequestHandler.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS);
+        unclassified.removeAll(EsqlSupport.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS);
         unclassified.removeAll(NOT_READING_INDEX_DATA);
 
         if (!unclassified.isEmpty()) {
             Assert.fail("Found ES|QL transport actions which are not classified by this test: " + unclassified
                     + "\nDecide for each action whether it reads index data. If it does and it is not a TransportAction,"
-                    + " it must be added to SearchGuardRequestHandler.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS."
+                    + " it must be added to EsqlSupport.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS."
                     + "\nAuthorized by SearchGuardFilter: " + AUTHORIZED_BY_ACTION_FILTER
-                    + "\nAuthorized by SearchGuardRequestHandler: " + SearchGuardRequestHandler.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS
+                    + "\nAuthorized by SearchGuardRequestHandler: " + EsqlSupport.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS
                     + "\nNot reading index data: " + NOT_READING_INDEX_DATA);
         }
     }

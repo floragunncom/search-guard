@@ -27,6 +27,7 @@ import com.floragunn.codova.documents.DocNode;
 import com.floragunn.searchguard.test.GenericRestClient;
 import com.floragunn.searchguard.test.TestSgConfig;
 import com.floragunn.searchguard.test.helper.cluster.LocalCluster;
+import com.floragunn.searchguard.authz.EsqlSupport;
 
 import static com.floragunn.searchguard.test.RestMatchers.isCreated;
 import static com.floragunn.searchguard.test.RestMatchers.isForbidden;
@@ -61,7 +62,7 @@ import static org.hamcrest.Matchers.equalTo;
  * answer HTTP 200 with is_partial=true and zero documents read; see EsqlMultiNodeAuthorizationIntTest for that case.
  * The data node check only matters for requests which passed the coordinator checks; normally, the coordinator
  * checks already deny with 403. It is a coarse check: it does not restrict the shards of a partially authorized
- * wildcard query, see the javadoc of SearchGuardRequestHandler.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS.
+ * wildcard query, see the javadoc of EsqlSupport.TRANSPORT_LEVEL_AUTHORIZED_ACTIONS.
  */
 public class EsqlViewIntTest {
 

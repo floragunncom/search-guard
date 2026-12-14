@@ -83,6 +83,7 @@ import com.floragunn.searchguard.support.HeaderHelper;
 import com.floragunn.searchguard.support.SourceFieldsContext;
 import com.floragunn.searchguard.user.User;
 import com.floragunn.searchsupport.diag.DiagnosticContext;
+import com.floragunn.searchguard.authz.EsqlSupport;
 
 public class SearchGuardFilter implements ActionFilter {
 
@@ -316,18 +317,18 @@ public class SearchGuardFilter implements ActionFilter {
             // which execute the query, thus these authorize the requests which actually read the indices. Nodes running an
             // older version of Search Guard do not do that. While such nodes are part of the cluster, ES|QL must be
             // refused, as the query might be executed by a node which does not authorize it.
-            // This covers the nodes of the local cluster only; the capabilities of a remote cluster cannot be retrieved.
-            // Remote clusters must therefore be upgraded before the clusters which query them, see
-            // SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ.
-            if (Actions.ESQL_QUERY_ACTION.equals(actionName) && !capabilities.hasCapability(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ)) {
+            // This covers the nodes of the local cluster only. Remote clusters check the capability themselves, see
+            // CapabilityGuardedRequest.
+            if (EsqlSupport.QUERY_ACTION.equals(actionName) && !capabilities.hasCapability(EsqlSupport.DATA_NODE_AUTHZ_CAPABILITY)) {
                 log.warn("Rejecting {} because not all nodes of this cluster support the capability {}. Nodes which run an older"
                         + " version of Search Guard do not authorize the requests which read the indices of an ES|QL query."
-                        + " Nodes whose capabilities are not known: {}", actionName, SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ,
+                        + " Nodes whose capabilities are not known: {}", actionName, EsqlSupport.DATA_NODE_AUTHZ_CAPABILITY,
                         capabilities.getNamesOfNodesWithUnknownCapabilities());
                 auditLog.logMissingPrivileges(actionName, request, task);
                 listener.onFailure(new ElasticsearchSecurityException(
                         "ES|QL is not available because not all nodes of this cluster support ES|QL authorization. This is the case while"
-                                + " nodes which run an older version of Search Guard are part of the cluster.",
+                                + " nodes which run an older version of Search Guard are part of the cluster, or if ES|QL is disabled with "
+                                + EsqlSupport.ENABLED.name() + ".",
                         RestStatus.FORBIDDEN));
                 return;
             }

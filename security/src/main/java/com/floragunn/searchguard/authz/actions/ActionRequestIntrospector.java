@@ -79,6 +79,7 @@ import com.floragunn.searchguard.authz.SystemIndexAccess;
 import com.floragunn.searchguard.authz.actions.ActionRequestIntrospector.IndicesRequestInfo.Scope;
 import com.floragunn.searchsupport.meta.Meta;
 import com.floragunn.searchsupport.reflection.ReflectiveAttributeAccessors;
+import com.floragunn.searchguard.authz.EsqlSupport;
 
 public class ActionRequestIntrospector {
 
@@ -276,7 +277,7 @@ public class ActionRequestIntrospector {
                 return new ActionRequestInfo(((MultiTermVectorsRequest) request).getRequests(), IndicesRequestInfo.Scope.ANY);
             } else if (request instanceof ReindexRequest) {
                 return CLUSTER_REQUEST;
-            } else if (ESQL_QUERY_REQUEST_CLASS_NAME.equals(request.getClass().getName())) {
+            } else if (EsqlSupport.QUERY_REQUEST_CLASS_NAME.equals(request.getClass().getName())) {
                 // ES|QL query requests (indices:data/read/esql) do not expose the indices they are going to read. These are
                 // only known after the query has been parsed and views have been resolved. Thus, index privileges are not
                 // evaluated for this request. Instead, they are evaluated for the sub-requests the ES|QL coordinator
@@ -1111,12 +1112,6 @@ public class ActionRequestIntrospector {
     }
 
     private final ActionRequestInfo CLUSTER_REQUEST = new ActionRequestInfo(false, false, null);
-
-    /**
-     * org.elasticsearch.xpack.esql.action.EsqlQueryRequest is a CompositeIndicesRequest without sub-requests. It is referenced
-     * by name because the ES|QL plugin is not a compile time dependency.
-     */
-    private static final String ESQL_QUERY_REQUEST_CLASS_NAME = "org.elasticsearch.xpack.esql.action.EsqlQueryRequest";
 
     private ImmutableSet<IndicesRequestInfo> from(Collection<? extends IndicesRequest> indicesRequests, IndicesRequestInfo.Scope scope) {
         if (indicesRequests.isEmpty()) {

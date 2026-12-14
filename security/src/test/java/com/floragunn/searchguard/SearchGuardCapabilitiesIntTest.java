@@ -30,8 +30,10 @@ import org.elasticsearch.cluster.service.ClusterService;
 import org.junit.ClassRule;
 import org.junit.Test;
 
+import com.floragunn.fluent.collections.ImmutableSet;
 import com.floragunn.searchguard.test.helper.cluster.LocalCluster;
 import com.floragunn.searchsupport.junit.AsyncAssert;
+import com.floragunn.searchguard.authz.EsqlSupport;
 
 public class SearchGuardCapabilitiesIntTest {
 
@@ -42,15 +44,16 @@ public class SearchGuardCapabilitiesIntTest {
     public void basicTest() {
         ClusterService clusterService = cluster.getInjectable(ClusterService.class);
         
-        SearchGuardCapabilities capabilities = new SearchGuardCapabilities(Collections.emptyList(), clusterService, cluster.getInternalNodeClient());
+        SearchGuardCapabilities capabilities = new SearchGuardCapabilities(Collections.emptyList(), ImmutableSet.of(EsqlSupport.DATA_NODE_AUTHZ_CAPABILITY), clusterService,
+                cluster.getInternalNodeClient());
 
-        // The capabilities of the Search Guard core are present even if no module provides capabilities
-        assertThat(capabilities.getCapabilities(), hasItem(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ));
+        // Capabilities passed by the core are reported even if no module provides capabilities
+        assertThat(capabilities.getCapabilities(), hasItem(EsqlSupport.DATA_NODE_AUTHZ_CAPABILITY));
 
         // This instance has just been created, so it has not retrieved the capabilities of the other nodes of the cluster
         // yet. A capability must not be reported as supported by all nodes as long as the capabilities of a node are
         // unknown, as features which require the support of all nodes would be used too early.
-        assertThat(capabilities.hasCapability(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ), is(false));
+        assertThat(capabilities.hasCapability(EsqlSupport.DATA_NODE_AUTHZ_CAPABILITY), is(false));
         assertThat(capabilities.getNamesOfNodesWithUnknownCapabilities(), not(empty()));
     }
 
@@ -64,12 +67,13 @@ public class SearchGuardCapabilitiesIntTest {
     public void capabilitiesOfUnknownNodesAreRetrievedAgain() throws Exception {
         ClusterService clusterService = cluster.getInjectable(ClusterService.class);
 
-        SearchGuardCapabilities capabilities = new SearchGuardCapabilities(Collections.emptyList(), clusterService, cluster.getInternalNodeClient());
+        SearchGuardCapabilities capabilities = new SearchGuardCapabilities(Collections.emptyList(), ImmutableSet.of(EsqlSupport.DATA_NODE_AUTHZ_CAPABILITY), clusterService,
+                cluster.getInternalNodeClient());
 
-        assertThat(capabilities.hasCapability(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ), is(false));
+        assertThat(capabilities.hasCapability(EsqlSupport.DATA_NODE_AUTHZ_CAPABILITY), is(false));
 
         AsyncAssert.awaitAssert("The capabilities of all nodes become known", //
-                () -> capabilities.hasCapability(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ), Duration.ofSeconds(10));
+                () -> capabilities.hasCapability(EsqlSupport.DATA_NODE_AUTHZ_CAPABILITY), Duration.ofSeconds(10));
     }
 
     /**
@@ -80,7 +84,7 @@ public class SearchGuardCapabilitiesIntTest {
     public void coreCapabilitiesOfProvidedInstance() {
         SearchGuardCapabilities capabilities = cluster.getInjectable(SearchGuardCapabilities.class);
 
-        assertThat(capabilities.hasCapability(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ), is(true));
-        assertThat(capabilities.getCapabilities(), hasItem(SearchGuardCapabilities.ESQL_DATA_NODE_AUTHZ));
+        assertThat(capabilities.hasCapability(EsqlSupport.DATA_NODE_AUTHZ_CAPABILITY), is(true));
+        assertThat(capabilities.getCapabilities(), hasItem(EsqlSupport.DATA_NODE_AUTHZ_CAPABILITY));
     }
 }

@@ -192,6 +192,7 @@ import com.floragunn.searchguard.transport.SearchGuardInterceptor;
 import com.floragunn.searchguard.user.User;
 import com.floragunn.searchsupport.diag.DiagnosticContext;
 import com.floragunn.searchsupport.meta.Meta;
+import com.floragunn.searchguard.authz.EsqlSupport;
 import com.google.common.base.Joiner;
 import com.google.common.collect.Lists;
 
@@ -870,7 +871,9 @@ public final class SearchGuardPlugin extends SearchGuardSSLPlugin implements Clu
 
         components.addAll(moduleComponents);
 
-        capabilities = new SearchGuardCapabilities(moduleRegistry.getModules(), services.clusterService(), services.client());
+        EsqlSupport esqlSupport = new EsqlSupport(staticSettings);
+        capabilities = new SearchGuardCapabilities(moduleRegistry.getModules(), esqlSupport.getCapabilities(), services.clusterService(),
+                services.client());
         components.add(capabilities);
 
         {
@@ -1132,6 +1135,7 @@ public final class SearchGuardPlugin extends SearchGuardSSLPlugin implements Clu
             settings.addAll(DiagnosticContext.SETTINGS);
             settings.addAll(PrivilegesEvaluator.STATIC_SETTINGS.toPlatform());
             settings.addAll(AuthorizationService.STATIC_SETTINGS.toPlatform());
+            settings.addAll(EsqlSupport.STATIC_SETTINGS.toPlatform());
 
         }
 
