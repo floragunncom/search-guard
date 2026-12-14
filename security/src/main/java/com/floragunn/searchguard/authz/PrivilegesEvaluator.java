@@ -397,6 +397,21 @@ public class PrivilegesEvaluator implements ComponentStateProvider {
             }
         }
 
+        if (EsqlSupport.QUERY_ACTION.equals(action.name())) {
+            // The request references no indices, so ROW or SHOW INFO would pass without any index privilege. As X-Pack
+            // does, the privilege is required on at least one index pattern.
+            PrivilegesEvaluationResult result = actionAuthorization.hasIndexPermissionForAnyIndex(context, action);
+
+            if (result.getStatus() != Status.OK) {
+                if (log.isEnabled(Level.INFO)) {
+                    log.info("### No index privileges for " + action + " on any index pattern (" + request.getClass().getName() + ")\nUser: " + user
+                            + "\nRoles: " + mappedRoles + "\n" + result);
+                }
+
+                return result;
+            }
+        }
+
         PrivilegesEvaluationResult privilegesEvaluationResult = actionAuthorization.hasIndexPermission(context, action, allIndexPermsRequired,
                 actionRequestInfo.getMainResolvedIndices(), action.scope());
 

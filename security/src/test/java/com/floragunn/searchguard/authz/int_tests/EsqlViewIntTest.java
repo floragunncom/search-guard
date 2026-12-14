@@ -16,14 +16,18 @@
 
 package com.floragunn.searchguard.authz.int_tests;
 
+import java.util.List;
+
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
+import org.junit.Ignore;
 import org.junit.Test;
 
 import com.floragunn.codova.documents.DocNode;
 import com.floragunn.searchguard.test.GenericRestClient;
 import com.floragunn.searchguard.test.TestSgConfig;
 import com.floragunn.searchguard.test.helper.cluster.LocalCluster;
+import com.floragunn.searchguard.authz.EsqlSupport;
 
 import static com.floragunn.searchguard.test.RestMatchers.isCreated;
 import static com.floragunn.searchguard.test.RestMatchers.isForbidden;
@@ -34,6 +38,24 @@ import static com.floragunn.searchguard.test.RestMatchers.nodeAt;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 
+/**
+ * Authorization of ES|QL queries and views.
+ *
+ * How ES|QL is authorized: The top-level request indices:data/read/esql (EsqlQueryRequest) does not expose the indices it is
+ * going to read (the query might reference views), so it is only checked on action level (see
+ * ActionRequestIntrospector). The actually referenced indices are checked on the sub-actions issued by the ES|QL
+ * coordinator (indices:data/read/esql/resolve_views, indices:data/read/esql/resolve_fields,
+ * indices:data/read/esql/search_shards); these determine which shards are read. The requests which then read the
+ * shards are not checked again, see EsqlSupport.
+ *
+ * 403 vs 400: The ES|QL coordinator resolves indices with ignore_unavailable=true. With the regular
+ * ignore_unauthorized_indices (DNFOF) semantics, a forbidden concrete index would be reduced to an empty result and
+ * ES|QL would then answer HTTP 400 "Unknown index" (which is what X-Pack security does). Search Guard excludes the
+ * ES|QL actions from the "empty result allowed" DNFOF list (see AuthorizationConfig), so a forbidden concrete index
+ * or view name is denied with HTTP 403 (queryIndex_withoutPermission, queryView_withoutPermissionForSourceIndex).
+ * Partially authorized wildcard expressions are still reduced to the authorized indices and return HTTP 200
+ * (queryIndexPattern_withPartialPermission).
+ */
 public class EsqlViewIntTest {
 
     static TestSgConfig.User USER_NO_PERMISSIONS = new TestSgConfig.User("esql_view_no_permissions")
@@ -152,8 +174,16 @@ public class EsqlViewIntTest {
         }
     }
 
+    /**
+     * Listing views: GET /_query/view (indices:admin/esql/view/get) is sent with the index expression *. Search Guard
+     * resolves this expression against indices, aliases and data streams; views are not part of Search Guard's index
+     * metadata model yet. Thus, * is only permitted for users with privileges on all indices; a user with privileges on
+     * some indices is denied (the action is not reduced by ignore_unauthorized_indices, and a reduction would yield index
+     * names, not view names). Listing views by a name pattern within the user's privileges works, see
+     * listViews_byPatternWithinPrivileges.
+     */
     @Test
-    public void listViews_returnsOnlyPermittedViews() throws Exception {
+    public void listViews_allViewsRequiresPrivilegesOnAllIndices() throws Exception {
         String allowedViewName = "index_allowed_list";
         String forbiddenViewName = "index_forbidden_list";
         try (GenericRestClient adminClient = cluster.getAdminCertRestClient()) {
@@ -167,8 +197,50 @@ public class EsqlViewIntTest {
         try (GenericRestClient client = cluster.getRestClient(USER_WITH_PERMISSIONS)) {
             GenericRestClient.HttpResponse response = client.get("/_query/view");
 
-            // At the moment, the request cannot be resolved, so the request is rejected
             assertThat(response, isForbidden());
+        }
+    }
+
+    @Test
+    public void listViews_byPatternWithinPrivileges() throws Exception {
+        String allowedViewName = "index_allowed_list_pattern";
+        String forbiddenViewName = "index_forbidden_list_pattern";
+        try (GenericRestClient adminClient = cluster.getAdminCertRestClient()) {
+            GenericRestClient.HttpResponse response = adminClient.putJson("/_query/view/" + allowedViewName,
+                    DocNode.of("query", "FROM index_allowed"));
+            assertThat(response, isOk());
+            response = adminClient.putJson("/_query/view/" + forbiddenViewName, DocNode.of("query", "FROM index_forbidden"));
+            assertThat(response, isOk());
+        }
+
+        try (GenericRestClient client = cluster.getRestClient(USER_WITH_PERMISSIONS)) {
+            GenericRestClient.HttpResponse response = client.get("/_query/view/index_allowed_list_pattern*");
+
+            assertThat(response, isOk());
+            assertThat(response, json(nodeAt("views[*].name", equalTo(List.of(allowedViewName)))));
+
+            // index_* matches index_forbidden, for which the user has no privileges
+            assertThat(client.get("/_query/view/index_*"), isForbidden());
+        }
+    }
+
+    /**
+     * Known gap: A name pattern which matches no index, alias or data stream (but a view) resolves to nothing in Search
+     * Guard's index metadata model, as views are not part of it. Such a request is thus permitted and Elasticsearch returns
+     * the matching views, including their queries. The data behind the views remains protected: Running a query on such a
+     * view is denied by the checks on the view's source indices. Closing this gap requires views in Search Guard's metadata
+     * model (Meta); see IndexAbstraction.Type.VIEW.
+     */
+    @Ignore("Views are not part of Search Guard's index metadata model yet; see comment")
+    @Test
+    public void listViews_byPatternOutsidePrivileges_isDenied() throws Exception {
+        String forbiddenViewName = "index_forbidden_list_outside";
+        try (GenericRestClient adminClient = cluster.getAdminCertRestClient()) {
+            assertThat(adminClient.putJson("/_query/view/" + forbiddenViewName, DocNode.of("query", "FROM index_forbidden")), isOk());
+        }
+
+        try (GenericRestClient client = cluster.getRestClient(USER_WITH_PERMISSIONS)) {
+            assertThat(client.get("/_query/view/index_forbidden_list_outside*"), isForbidden());
         }
     }
 
@@ -223,7 +295,46 @@ public class EsqlViewIntTest {
         try (GenericRestClient client = cluster.getRestClient(USER_WITH_PERMISSIONS)) {
             GenericRestClient.HttpResponse response = client.postJson("/_query", DocNode.of("query", "FROM " + viewName));
 
-            // At the moment, the request cannot be resolved, so the request is rejected
+            assertThat(response, isOk());
+            assertThat(response, json(nodeAt("values", equalTo(List.of(List.of("allowed"))))));
+        }
+    }
+
+    @Test
+    public void queryIndex_withPermission() throws Exception {
+        try (GenericRestClient client = cluster.getRestClient(USER_WITH_PERMISSIONS)) {
+            GenericRestClient.HttpResponse response = client.postJson("/_query", DocNode.of("query", "FROM index_allowed | KEEP category"));
+
+            assertThat(response, isOk());
+            assertThat(response, json(nodeAt("values", equalTo(List.of(List.of("allowed"))))));
+        }
+    }
+
+    @Test
+    public void queryIndex_withoutPermission() throws Exception {
+        try (GenericRestClient client = cluster.getRestClient(USER_WITH_PERMISSIONS)) {
+            GenericRestClient.HttpResponse response = client.postJson("/_query", DocNode.of("query", "FROM index_forbidden | KEEP category"));
+
+            assertThat(response, isForbidden());
+        }
+    }
+
+    @Test
+    public void queryIndexPattern_withPartialPermission() throws Exception {
+        try (GenericRestClient client = cluster.getRestClient(USER_WITH_PERMISSIONS)) {
+            GenericRestClient.HttpResponse response = client.postJson("/_query", DocNode.of("query", "FROM index_* | KEEP category"));
+
+            // ignore_unauthorized_indices: The query is reduced to the indices the user has access to
+            assertThat(response, isOk());
+            assertThat(response, json(nodeAt("values", equalTo(List.of(List.of("allowed"))))));
+        }
+    }
+
+    @Test
+    public void queryIndex_noPermissions() throws Exception {
+        try (GenericRestClient client = cluster.getRestClient(USER_NO_PERMISSIONS)) {
+            GenericRestClient.HttpResponse response = client.postJson("/_query", DocNode.of("query", "FROM index_allowed | KEEP category"));
+
             assertThat(response, isForbidden());
         }
     }

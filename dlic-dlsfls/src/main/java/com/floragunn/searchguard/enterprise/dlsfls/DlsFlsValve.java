@@ -151,7 +151,12 @@ public class DlsFlsValve implements SyncAuthorizationFilter, ComponentStateProvi
             }
 
             if (!hasDlsRestrictions && !hasFlsRestrictions && !hasFieldMasking) {
-                authzHashProvider.noRestrictions();
+                // A request without indices (the top level ES|QL request) says nothing about the indices which are read;
+                // the header is only written once, so the first sub-request which references indices writes it.
+                if (!resolvedIndices.isLocalIndicesEmpty() || !resolvedIndices.getRemoteIndices().isEmpty()) {
+                    authzHashProvider.noRestrictions();
+                }
+
                 return SyncAuthorizationFilter.Result.OK;
             }
 

@@ -32,6 +32,7 @@ import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.elasticsearch.ElasticsearchSecurityException;
 import org.elasticsearch.Version;
 import org.elasticsearch.action.admin.cluster.shards.ClusterSearchShardsResponse;
 import org.elasticsearch.action.admin.cluster.shards.TransportClusterSearchShardsAction;
@@ -48,6 +49,8 @@ import org.elasticsearch.tasks.Task;
 import org.elasticsearch.threadpool.ThreadPool;
 import org.elasticsearch.transport.RemoteClusterService;
 import org.elasticsearch.transport.Transport.Connection;
+import org.elasticsearch.rest.RestStatus;
+import org.elasticsearch.transport.SendRequestTransportException;
 import org.elasticsearch.transport.TransportException;
 import org.elasticsearch.transport.TransportInterceptor.AsyncSender;
 import org.elasticsearch.transport.TransportRequest;
@@ -58,6 +61,7 @@ import org.elasticsearch.transport.TransportResponseHandler;
 
 import com.floragunn.searchguard.GuiceDependencies;
 import com.floragunn.searchguard.auditlog.AuditLog;
+import com.floragunn.searchguard.authz.EsqlSupport;
 import com.floragunn.searchguard.configuration.AdminDNs;
 import com.floragunn.searchguard.configuration.ClusterInfoHolder;
 import com.floragunn.searchguard.ssl.SslExceptionHandler;
@@ -107,6 +111,15 @@ public class SearchGuardInterceptor {
 
     public <T extends TransportResponse> void sendRequestDecorate(AsyncSender sender, Connection connection, String action,
             TransportRequest request, TransportRequestOptions options, TransportResponseHandler<T> handler) {
+        // Refused when sent rather than when received: for remote enrich policies, ES|QL sends this request only to the
+        // remote clusters, which might run an older version of Search Guard. See EsqlSupport.RESOLVE_POLICY_ACTION.
+        if (EsqlSupport.RESOLVE_POLICY_ACTION.equals(action)) {
+            auditLog.logMissingPrivileges(action, request, null);
+            handler.handleException(new SendRequestTransportException(connection.getNode(), action,
+                    new ElasticsearchSecurityException("ES|QL ENRICH is not supported by Search Guard", RestStatus.FORBIDDEN)));
+            return;
+        }
+
         Version targetNodeVersion = connection.getNode().getVersionInformation().nodeVersion();
 
         // Elasticsearch 9.5 enables the batched query phase by default. Although NodeQueryRequest

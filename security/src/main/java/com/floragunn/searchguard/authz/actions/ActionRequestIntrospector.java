@@ -79,6 +79,7 @@ import com.floragunn.searchguard.authz.SystemIndexAccess;
 import com.floragunn.searchguard.authz.actions.ActionRequestIntrospector.IndicesRequestInfo.Scope;
 import com.floragunn.searchsupport.meta.Meta;
 import com.floragunn.searchsupport.reflection.ReflectiveAttributeAccessors;
+import com.floragunn.searchguard.authz.EsqlSupport;
 
 public class ActionRequestIntrospector {
 
@@ -276,6 +277,13 @@ public class ActionRequestIntrospector {
                 return new ActionRequestInfo(((MultiTermVectorsRequest) request).getRequests(), IndicesRequestInfo.Scope.ANY);
             } else if (request instanceof ReindexRequest) {
                 return CLUSTER_REQUEST;
+            } else if (EsqlSupport.QUERY_REQUEST_CLASS_NAME.equals(request.getClass().getName())) {
+                // The indices of an ES|QL query are authorized on the requests which plan it, see EsqlSupport.
+                // Note: An ActionRequestInfo without any IndicesRequestInfo would be treated as a request for all indices.
+                // Thus, we use one IndicesRequestInfo with an empty index list and without wildcard expansion; this resolves to
+                // no indices at all and thus passes the index privilege evaluation.
+                return new ActionRequestInfo(Collections.<String>emptyList(), IndicesOptions.strictSingleIndexNoExpandForbidClosed(),
+                        IndicesRequestInfo.Scope.ANY);
             } else {
                 log.warn("Unknown action request: {} ", request.getClass().getName());
                 return unknownActionRequest();
