@@ -44,6 +44,7 @@ import org.elasticsearch.action.admin.cluster.snapshots.restore.RestoreSnapshotR
 import org.elasticsearch.action.admin.indices.alias.IndicesAliasesRequest;
 import org.elasticsearch.action.admin.indices.alias.IndicesAliasesRequest.AliasActions;
 import org.elasticsearch.action.admin.indices.create.CreateIndexRequest;
+    import org.elasticsearch.action.admin.indices.rollover.RolloverRequest;
 import org.elasticsearch.action.bulk.BulkShardRequest;
 import org.elasticsearch.common.logging.LogConfigurator;
 import org.elasticsearch.core.TimeValue;
@@ -169,9 +170,12 @@ public class Actions {
                 .requestType(CreateIndexRequest.class)//
                 .requiresAdditionalPrivileges(ifNotEmpty(CreateIndexRequest::aliases), "indices:admin/aliases").additionalDimensions(MANAGE_ALIASES);
 
-        index("indices:admin/resize").additionalDimensions(RESIZE_TARGET);
+        index("indices:admin/resize").additionalDimensions(RESIZE_TARGET, MANAGE_ALIASES_TARGET, MANAGE_ALIASES);
         index("indices:admin/xpack/downsample").additionalDimensions(DOWNSAMPLE_TARGET);
-        indexLike("indices:admin/rollover");
+        indexLike("indices:admin/rollover") //
+                .requestType(RolloverRequest.class)//
+                .requiresAdditionalPrivileges(ifNotEmpty((RolloverRequest r) -> r.getCreateIndexRequest().aliases()), "indices:admin/aliases")
+                .additionalDimensions(ROLLOVER_NEW_INDEX, MANAGE_ALIASES_TARGET, MANAGE_ALIASES);
         indexLike("indices:admin/delete");
         indexLike("indices:admin/get");
 
