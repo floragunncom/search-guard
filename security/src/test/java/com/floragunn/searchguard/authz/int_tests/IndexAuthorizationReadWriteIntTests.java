@@ -31,6 +31,7 @@ import static com.floragunn.searchguard.test.RestMatchers.json;
 import static com.floragunn.searchguard.test.RestMatchers.nodeAt;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.IsEqual.equalTo;
+import static org.hamcrest.core.IsNull.nullValue;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -480,6 +481,98 @@ public class IndexAuthorizationReadWriteIntTests {
 
             assertThat(httpResponse,
                     containsExactly(index_aw1).at("items[*].index[?(@.result == 'created')]._index").but(user.indexMatcher("write")).whenEmpty(200));
+        }
+    }
+
+    @Test
+    public void deleteDocument_alias() throws Exception {
+        try (GenericRestClient restClient = cluster.getRestClient(user);
+                GenericRestClient adminRestClient = cluster.getAdminCertRestClient().trackResources()) {
+            // Initialization
+            {
+                HttpResponse httpResponse = adminRestClient.putJson("/index_aw1/_doc/delete_alias_test_1?refresh=true", DocNode.of("a", 1));
+                assertThat(httpResponse, isCreated());
+            }
+
+            HttpResponse httpResponse = restClient.delete("/alias_ab1w/_doc/delete_alias_test_1");
+
+            if (containsExactly(alias_ab1w, index_aw1).but(user.indexMatcher("write")).isEmpty()) {
+                assertThat(httpResponse, isForbidden());
+            } else {
+                assertThat(httpResponse, containsExactly(index_aw1).at("_index").but(user.indexMatcher("write")).whenEmpty(403));
+            }
+        }
+    }
+
+    /**
+     * ES deletes on an alias only in the write index; a document stored in another member index is not found and stays untouched.
+     */
+    @Test
+    public void deleteDocument_alias_documentInOtherMember() throws Exception {
+        try (GenericRestClient restClient = cluster.getRestClient(user);
+                GenericRestClient adminRestClient = cluster.getAdminCertRestClient().trackResources()) {
+            // Initialization
+            {
+                HttpResponse httpResponse = adminRestClient.putJson("/index_aw2/_doc/delete_alias_test_2?refresh=true", DocNode.of("a", 1));
+                assertThat(httpResponse, isCreated());
+            }
+
+            HttpResponse httpResponse = restClient.delete("/alias_ab1w/_doc/delete_alias_test_2");
+
+            if (containsExactly(alias_ab1w, index_aw1).but(user.indexMatcher("write")).isEmpty()) {
+                assertThat(httpResponse, isForbidden());
+            } else {
+                assertThat(httpResponse, isNotFound());
+            }
+
+            assertThat(adminRestClient.get("/index_aw2/_doc/delete_alias_test_2"), isOk());
+        }
+    }
+
+    @Test
+    public void updateDocument_alias() throws Exception {
+        try (GenericRestClient restClient = cluster.getRestClient(user);
+                GenericRestClient adminRestClient = cluster.getAdminCertRestClient().trackResources()) {
+            // Initialization
+            {
+                HttpResponse httpResponse = adminRestClient.putJson("/index_aw1/_doc/update_alias_test_1?refresh=true", DocNode.of("a", 1));
+                assertThat(httpResponse, isCreated());
+            }
+
+            HttpResponse httpResponse = restClient.postJson("/alias_ab1w/_update/update_alias_test_1", DocNode.of("doc.b", 2));
+
+            if (containsExactly(alias_ab1w, index_aw1).but(user.indexMatcher("write")).isEmpty()) {
+                assertThat(httpResponse, isForbidden());
+            } else {
+                assertThat(httpResponse, containsExactly(index_aw1).at("_index").but(user.indexMatcher("write")).whenEmpty(403));
+            }
+        }
+    }
+
+    /**
+     * ES updates on an alias only in the write index; a document stored in another member index is not found and stays untouched.
+     */
+    @Test
+    public void updateDocument_alias_documentInOtherMember() throws Exception {
+        try (GenericRestClient restClient = cluster.getRestClient(user);
+                GenericRestClient adminRestClient = cluster.getAdminCertRestClient().trackResources()) {
+            // Initialization
+            {
+                HttpResponse httpResponse = adminRestClient.putJson("/index_aw2/_doc/update_alias_test_2?refresh=true", DocNode.of("a", 1));
+                assertThat(httpResponse, isCreated());
+            }
+
+            HttpResponse httpResponse = restClient.postJson("/alias_ab1w/_update/update_alias_test_2", DocNode.of("doc.b", 2));
+
+            if (containsExactly(alias_ab1w, index_aw1).but(user.indexMatcher("write")).isEmpty()) {
+                assertThat(httpResponse, isForbidden());
+            } else {
+                assertThat(httpResponse, isNotFound());
+            }
+
+            httpResponse = adminRestClient.get("/index_aw2/_doc/update_alias_test_2");
+            assertThat(httpResponse, isOk());
+            assertThat(httpResponse.getBody(), httpResponse.getBodyAsDocNode().get("_source", "b"), nullValue());
         }
     }
 

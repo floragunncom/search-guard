@@ -33,8 +33,10 @@ import org.elasticsearch.action.ActionRequest;
 import org.elasticsearch.action.admin.cluster.snapshots.restore.RestoreSnapshotRequest;
 import org.elasticsearch.action.bulk.BulkRequest;
 import org.elasticsearch.action.bulk.BulkShardRequest;
+import org.elasticsearch.action.delete.DeleteRequest;
 import org.elasticsearch.action.get.GetRequest;
 import org.elasticsearch.action.index.IndexRequest;
+import org.elasticsearch.action.update.UpdateRequest;
 import org.elasticsearch.cluster.ClusterChangedEvent;
 import org.elasticsearch.cluster.ClusterStateListener;
 import org.elasticsearch.cluster.metadata.IndexNameExpressionResolver;
@@ -425,11 +427,13 @@ public class PrivilegesEvaluator implements ComponentStateProvider {
             } else if (actionRequestInfo.getResolvedIndices().getLocal().getAliases().size() == 1
                     && actionRequestInfo.getResolvedIndices().getLocal().getAliases().only().resolve(action.aliasResolutionMode()).size() == 1
                     && privilegesEvaluationResult.getAvailableIndices().size() == 1
-                    && (request instanceof GetRequest || request instanceof IndexRequest || request instanceof BulkShardRequest)) {
+                    && (request instanceof GetRequest || request instanceof IndexRequest || request instanceof DeleteRequest
+                            || request instanceof UpdateRequest || request instanceof BulkShardRequest)) {
                 // Special case for actions which can only operate on aliases which contain a single index. 
                 // Such actions are:
                 // - GetRequest (GET document by ID)
                 // - IndexRequest (PUT document; resolves to the write index of the alias)
+                // - DeleteRequest, UpdateRequest (DELETE and update document by ID; resolve to the write index of the alias)
                 // - BulkShardRequest (backs IndexRequest and bulk document API)
                 // In case we have an OK_WHEN_RESOLVED state for that single index, we let that pass
 

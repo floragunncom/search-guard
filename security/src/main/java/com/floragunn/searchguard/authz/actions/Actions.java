@@ -111,8 +111,10 @@ public class Actions {
         indexLike("indices:data/write/index").performanceCritical().aliasesResolveToWriteTarget();
         indexLike("indices:data/read/get").performanceCritical();
         indexLike("indices:data/read/tv").performanceCritical();
-        indexLike("indices:data/write/delete").performanceCritical();
-        indexLike("indices:data/write/update").performanceCritical();
+        // ES executes deletes and updates by ID on an alias only on the write index of the alias, even if the document is stored in
+        // another member index (the document is then not found). Thus, only the write index needs privileges.
+        indexLike("indices:data/write/delete").performanceCritical().aliasesResolveToWriteTarget();
+        indexLike("indices:data/write/update").performanceCritical().aliasesResolveToWriteTarget();
         indexLike("indices:data/read/search").performanceCritical();
         indexLike("indices:data/read/explain").performanceCritical();
         indexLike("indices:admin/resolve/index").performanceCritical();
