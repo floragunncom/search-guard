@@ -606,6 +606,10 @@ public interface Action {
                 ImmutableSet.ofArray("indices:admin/create"));
         public static final AdditionalDimension MANAGE_ALIASES = new AdditionalDimension("manage_aliases", Scope.ALIAS,
                 ImmutableSet.ofArray("indices:admin/aliases"));
+        public static final AdditionalDimension MANAGE_ALIASES_TARGET = new AdditionalDimension("manage_aliases_target", Scope.INDEX,
+                ImmutableSet.ofArray("indices:admin/aliases"));
+        public static final AdditionalDimension ROLLOVER_NEW_INDEX = new AdditionalDimension("rollover_new_index", Scope.INDEX,
+                ImmutableSet.ofArray("indices:admin/create"));
         public static final AdditionalDimension DELETE_INDEX = new AdditionalDimension("delete_index", Scope.INDEX_LIKE,
                 ImmutableSet.ofArray("indices:admin/delete"));
         public static final AdditionalDimension ADD_INDEX_TO_DATA_STREAM = new AdditionalDimension("add_index_to_data_stream", Scope.INDEX,
