@@ -40,6 +40,7 @@ import com.floragunn.signals.settings.SignalsSettings;
 import com.floragunn.signals.support.NestedValueMap;
 import com.floragunn.signals.watch.action.handlers.email.EmailAccount;
 import com.floragunn.signals.watch.action.handlers.slack.SlackAccount;
+import com.floragunn.signals.watch.common.WebhookAccount;
 
 public abstract class Account implements ToXContentObject {
 
@@ -227,7 +228,8 @@ public abstract class Account implements ToXContentObject {
         }
     }
 
-    public static final FactoryRegistry factoryRegistry = new FactoryRegistry(new EmailAccount.Factory(), new SlackAccount.Factory());
+    public static final FactoryRegistry factoryRegistry = new FactoryRegistry(new EmailAccount.Factory(), new SlackAccount.Factory(),
+            new WebhookAccount.Factory());
 
     private SearchSourceBuilder getTenantAwareReferencingWatchesQuery() {
         SearchSourceBuilder result = getReferencingWatchesQuery();

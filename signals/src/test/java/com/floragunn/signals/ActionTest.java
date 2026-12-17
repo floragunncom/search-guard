@@ -23,6 +23,7 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +43,7 @@ import com.floragunn.signals.watch.common.HttpProxyConfig;
 import com.floragunn.signals.watch.common.HttpRequestConfig;
 import com.floragunn.signals.watch.common.TlsClientAuthConfig;
 import com.floragunn.signals.watch.common.TlsConfig;
+import com.floragunn.signals.watch.common.WebhookAccount;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.github.tomakehurst.wiremock.junit.WireMockRule;
 import com.jayway.jsonpath.JsonPath;
@@ -57,6 +59,7 @@ import org.elasticsearch.client.internal.Client;
 import org.elasticsearch.cluster.service.ClusterService;
 import org.elasticsearch.features.FeatureService;
 import org.elasticsearch.script.ScriptService;
+import org.elasticsearch.common.Strings;
 import org.elasticsearch.xcontent.NamedXContentRegistry;
 import org.elasticsearch.xcontent.XContentType;
 import org.junit.Assert;
@@ -1925,6 +1928,103 @@ public class ActionTest {
             Assert.assertTrue(e.getMessage().contains("Error while parsing email: FromName <from@specific.sgtest"));
         }
 
+    }
+
+    @Test
+    public void testWebhookAction_withAccount() throws Exception {
+        try (MockWebserviceProvider webhookProvider = new MockWebserviceProvider.Builder("/hook").build()) {
+            NestedValueMap runtimeData = new NestedValueMap();
+            runtimeData.put("path", "hook");
+            runtimeData.put("body", "stuff");
+            runtimeData.put("signalsHeader", "Signals");
+
+            WebhookAccount account = new WebhookAccount.Factory().create("hook_account",
+                    DocNode.of("url", "http://localhost:" + webhookProvider.getPort(), "method", "PUT", "path", "/{{data.path}}", "headers",
+                            DocNode.of("signals", "from account", "accountHeader", "{{data.body}}"), "auth",
+                            DocNode.of("type", "basic", "username", "user", "password", "pw")));
+            WatchInitializationService watchInitializationService = watchInitializationService("hook_account", account);
+            WatchExecutionContext ctx = buildWatchExecutionContext(runtimeData, watchInitializationService);
+
+            HttpRequestConfig httpRequestConfig = HttpRequestConfig.create(watchInitializationService,
+                    DocNode.of("account", "hook_account", "body", "{{data.body}}", "headers", DocNode.of("Signals", "{{data.signalsHeader}}")));
+            WebhookAction webhookAction = new WebhookAction(httpRequestConfig, new HttpClientConfig(null, null, null, null));
+
+            ActionExecutionResult result = webhookAction.execute(ctx);
+
+            Assert.assertTrue(result.getRequest(), result.getRequest().startsWith("PUT http://localhost:" + webhookProvider.getPort() + "/hook"));
+            Assert.assertEquals("stuff", webhookProvider.getLastRequestBody());
+            // The request header replaces the account header "signals", although the case differs
+            Assert.assertEquals("Signals", webhookProvider.getLastRequestHeader("Signals").getValue());
+            Assert.assertNull(webhookProvider.getLastRequestHeader("signals"));
+            Assert.assertEquals("stuff", webhookProvider.getLastRequestHeader("accountHeader").getValue());
+            Assert.assertEquals("Basic " + Base64.getEncoder().encodeToString("user:pw".getBytes()),
+                    webhookProvider.getLastRequestHeader("Authorization").getValue());
+            Assert.assertEquals("hook_account", DocNode.parse(Format.JSON).from(Strings.toString(httpRequestConfig)).getAsString("account"));
+        }
+    }
+
+    @Test
+    public void testWebhookAction_requestOverridesAccount() throws Exception {
+        try (MockWebserviceProvider webhookProvider = new MockWebserviceProvider.Builder("/hook").build()) {
+            WebhookAccount account = new WebhookAccount.Factory().create("hook_account", DocNode.of("url", "http://localhost:1/elsewhere",
+                    "method", "GET", "path", "/elsewhere", "auth", DocNode.of("type", "basic", "username", "account_user", "password", "pw")));
+            WatchInitializationService watchInitializationService = watchInitializationService("hook_account", account);
+            WatchExecutionContext ctx = buildWatchExecutionContext(new NestedValueMap(), watchInitializationService);
+
+            HttpRequestConfig httpRequestConfig = HttpRequestConfig.create(watchInitializationService,
+                    DocNode.of("account", "hook_account", "method", "POST", "url", "http://localhost:" + webhookProvider.getPort(), "path", "/hook",
+                            "body", "stuff", "auth", DocNode.of("type", "basic", "username", "request_user", "password", "pw")));
+            WebhookAction webhookAction = new WebhookAction(httpRequestConfig, new HttpClientConfig(null, null, null, null));
+
+            ActionExecutionResult result = webhookAction.execute(ctx);
+
+            Assert.assertTrue(result.getRequest(), result.getRequest().startsWith("POST http://localhost:" + webhookProvider.getPort() + "/hook"));
+            Assert.assertEquals("stuff", webhookProvider.getLastRequestBody());
+            Assert.assertEquals("Basic " + Base64.getEncoder().encodeToString("request_user:pw".getBytes()),
+                    webhookProvider.getLastRequestHeader("Authorization").getValue());
+        }
+    }
+
+    @Test
+    public void testWebhookAction_accountDeletedAfterWatchCreation() throws Exception {
+        WebhookAccount account = new WebhookAccount.Factory().create("hook_account", DocNode.of("url", "http://localhost:1/hook"));
+        HttpRequestConfig httpRequestConfig = HttpRequestConfig.create(watchInitializationService("hook_account", account),
+                DocNode.of("account", "hook_account"));
+        WebhookAction webhookAction = new WebhookAction(httpRequestConfig, new HttpClientConfig(null, null, null, null));
+
+        ActionExecutionException e = (ActionExecutionException) assertThatThrown(() -> webhookAction.execute(buildWatchExecutionContext(new NestedValueMap())),
+                instanceOf(ActionExecutionException.class));
+
+        Assert.assertTrue(e.getMessage(), e.getMessage().contains("Account does not exist: webhook/hook_account"));
+    }
+
+    @Test
+    public void testHttpRequestConfig_accountValidation() throws Exception {
+        ConfigValidationException e = (ConfigValidationException) assertThatThrown(
+                () -> HttpRequestConfig.create(watchInitializationService(), DocNode.of("account", "unknown")),
+                instanceOf(ConfigValidationException.class));
+        Assert.assertTrue(e.toString(), e.getValidationErrors().toString().contains("Account does not exist: webhook/unknown"));
+
+        e = (ConfigValidationException) assertThatThrown(() -> HttpRequestConfig.create(watchInitializationService(), DocNode.of("body", "x")),
+                instanceOf(ConfigValidationException.class));
+        Assert.assertNotNull(e.toString(), e.getValidationErrors().getErrors().get("url"));
+    }
+
+    @Test
+    public void testWebhookAccount_parsing() throws Exception {
+        DocNode accountNode = DocNode.of("url", "https://example.com/base", "method", "PUT", "path", "/p", "query_params", "a=b", "headers",
+                DocNode.of("X-Test", "value"), "auth", DocNode.of("type", "basic", "username", "user", "password", "pw"));
+
+        WebhookAccount account = new WebhookAccount.Factory().create("hook", accountNode);
+
+        Assert.assertEquals(DocNode.parse(Format.JSON).from(accountNode.with("type", "webhook").with("_name", "hook").toJsonString()).toMap(),
+                DocNode.parse(Format.JSON).from(account.toJson()).toMap());
+
+        ConfigValidationException e = (ConfigValidationException) assertThatThrown(
+                () -> new WebhookAccount.Factory().create("hook", DocNode.of("method", "PUT", "body", "not supported")),
+                instanceOf(ConfigValidationException.class));
+        Assert.assertNotNull(e.toString(), e.getValidationErrors().getErrors().get("url"));
+        Assert.assertNotNull(e.toString(), e.getValidationErrors().getErrors().get("body"));
     }
 
     private WatchExecutionContext buildWatchExecutionContext(NestedValueMap runtimeData) {

@@ -2563,6 +2563,55 @@ public class RestApiTest {
     }
 
     @Test
+    public void testDeleteWebhookAccountInUse() throws Exception {
+        String watchPath = "/_signals/watch/_main/webhook_account_test";
+        DocNode webhookAction = DocNode.of("type", "webhook", "name", "hook", "request", DocNode.of("account", "test_hook", "body", "x"));
+        DocNode httpCheck = DocNode.of("type", "http", "name", "fetch", "target", "fetched", "request", DocNode.of("account", "test_hook"));
+        DocNode emailAction = DocNode.of("type", "email", "name", "mail", "account", "test_mail", "to", "to@sg.test", "subject", "s", "text_body",
+                "t", "attachments", DocNode.of("report", DocNode.of("type", "request", "request", DocNode.of("account", "test_hook"))));
+
+        List<DocNode> watches = Arrays.asList(//
+                DocNode.of("trigger", DocNode.of("schedule", DocNode.of("interval", "1h")), "active", false, "actions", Arrays.asList(webhookAction)),
+                DocNode.of("trigger", DocNode.of("schedule", DocNode.of("interval", "1h")), "active", false, "checks", Arrays.asList(httpCheck)),
+                DocNode.of("trigger", DocNode.of("schedule", DocNode.of("interval", "1h")), "active", false, "actions", Arrays.asList(emailAction)));
+
+        try (GenericRestClient restClient = cluster.getRestClient(USERNAME_UHURA, USERNAME_UHURA)) {
+            try {
+                EmailAccount emailAccount = new EmailAccount();
+                emailAccount.setHost("127.0.0.1");
+                HttpResponse response = restClient.putJson("/_signals/account/email/test_mail", emailAccount.toJson());
+                Assert.assertEquals(response.getBody(), HttpStatus.SC_CREATED, response.getStatusCode());
+
+                response = restClient.putJson(watchPath, watches.get(0).toJsonString());
+                Assert.assertEquals(response.getBody(), HttpStatus.SC_BAD_REQUEST, response.getStatusCode());
+                Assert.assertTrue(response.getBody(), response.getBody().contains("Account does not exist: webhook/test_hook"));
+
+                response = restClient.putJson("/_signals/account/webhook/test_hook",
+                        DocNode.of("url", "https://my.test.web.hook/endpoint", "method", "PUT").toJsonString());
+                Assert.assertEquals(response.getBody(), HttpStatus.SC_CREATED, response.getStatusCode());
+
+                for (DocNode watch : watches) {
+                    response = restClient.putJson(watchPath, watch.toJsonString());
+                    Assert.assertEquals(response.getBody(), HttpStatus.SC_CREATED, response.getStatusCode());
+
+                    response = restClient.delete("/_signals/account/webhook/test_hook");
+                    Assert.assertEquals(watch.toJsonString() + "\n" + response.getBody(), HttpStatus.SC_CONFLICT, response.getStatusCode());
+
+                    response = restClient.delete(watchPath);
+                    Assert.assertEquals(response.getBody(), HttpStatus.SC_OK, response.getStatusCode());
+                }
+
+                response = restClient.delete("/_signals/account/webhook/test_hook");
+                Assert.assertEquals(response.getBody(), HttpStatus.SC_OK, response.getStatusCode());
+            } finally {
+                restClient.delete(watchPath);
+                restClient.delete("/_signals/account/webhook/test_hook");
+                restClient.delete("/_signals/account/email/test_mail");
+            }
+        }
+    }
+
+    @Test
     public void testDeleteAccountInUseFromNonDefaultTenant() throws Exception {
 
         String tenant = "redshirt_club";

@@ -112,4 +112,42 @@ public class AccountApiTest {
             assertThat(response.getBody(), response.getStatusCode(), equalTo(HttpStatus.SC_NOT_FOUND));
         }
     }
+
+    @Test
+    public void putWebhookAccount() throws Exception {
+        try (GenericRestClient restClient = cluster.getAdminCertRestClient()) {
+            String accountId = "webhook_account";
+            try {
+                DocNode account = DocNode.of("method", "PUT", "url", "https://example.com/hook", "path", "/{{data.path}}", "headers",
+                        DocNode.of("X-Test", "value"), "auth", DocNode.of("type", "basic", "username", "user", "password", "pw"));
+
+                GenericRestClient.HttpResponse response = restClient.putJson("/_signals/account/webhook/" + accountId, account.toJsonString());
+                assertThat(response.getBody(), response.getStatusCode(), equalTo(HttpStatus.SC_CREATED));
+
+                response = restClient.get("/_signals/account/webhook/" + accountId);
+                assertThat(response.getBody(), response.getStatusCode(), equalTo(HttpStatus.SC_OK));
+                assertThat(response.getBodyAsDocNode(), containsValue("_source.url", "https://example.com/hook"));
+                assertThat(response.getBodyAsDocNode(), containsValue("_source.method", "PUT"));
+                assertThat(response.getBodyAsDocNode(), containsValue("_source.headers.X-Test", "value"));
+                assertThat(response.getBodyAsDocNode(), containsValue("_source.auth.username", "user"));
+            } finally {
+                restClient.delete("/_signals/account/webhook/" + accountId);
+            }
+        }
+    }
+
+    @Test
+    public void putWebhookAccount_invalid() throws Exception {
+        try (GenericRestClient restClient = cluster.getAdminCertRestClient()) {
+            String accountId = "invalid_webhook_account";
+
+            GenericRestClient.HttpResponse response = restClient.putJson("/_signals/account/webhook/" + accountId,
+                    DocNode.of("method", "PATCH", "body", "not supported").toJsonString());
+            assertThat(response.getBody(), response.getStatusCode(), equalTo(HttpStatus.SC_BAD_REQUEST));
+            assertThat(response.getBodyAsDocNode(), docNodeSizeEqualTo("detail", 3));
+
+            response = restClient.get("/_signals/account/webhook/" + accountId);
+            assertThat(response.getBody(), response.getStatusCode(), equalTo(HttpStatus.SC_NOT_FOUND));
+        }
+    }
 }

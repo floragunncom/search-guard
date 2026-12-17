@@ -22,6 +22,7 @@ import java.io.UnsupportedEncodingException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -44,6 +45,10 @@ import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.elasticsearch.script.Script;
+import org.elasticsearch.script.ScriptException;
+import org.elasticsearch.script.ScriptService;
+import org.elasticsearch.script.ScriptType;
 import org.elasticsearch.script.TemplateScript;
 import org.elasticsearch.xcontent.ToXContentObject;
 import org.elasticsearch.xcontent.XContentBuilder;
@@ -52,11 +57,13 @@ import com.floragunn.codova.documents.DocNode;
 import com.floragunn.codova.validation.ConfigValidationException;
 import com.floragunn.codova.validation.ValidatingDocNode;
 import com.floragunn.codova.validation.ValidationErrors;
+import com.floragunn.signals.accounts.NoSuchAccountException;
 import com.floragunn.signals.execution.WatchExecutionContext;
 import com.floragunn.signals.execution.WatchExecutionException;
 import com.floragunn.signals.watch.common.HttpEndpointWhitelist.NotWhitelistedException;
 import com.floragunn.signals.watch.common.auth.Auth;
 import com.floragunn.signals.watch.common.auth.BasicAuth;
+import com.floragunn.signals.script.SignalsScriptContextFactory;
 import com.floragunn.signals.watch.init.WatchInitializationService;
 
 public class HttpRequestConfig extends WatchElement implements ToXContentObject {
@@ -72,6 +79,7 @@ public class HttpRequestConfig extends WatchElement implements ToXContentObject 
     private JsonPath jsonBodyFrom;
     private Map<String, String> headers;
     private Auth auth;
+    private String account;
     private TemplateScript.Factory pathTemplateScriptFactory;
     private TemplateScript.Factory queryParamsTemplateScriptFactory;
     private TemplateScript.Factory bodyTemplateScriptFactory;
@@ -157,15 +165,60 @@ public class HttpRequestConfig extends WatchElement implements ToXContentObject 
     public HttpUriRequest createHttpRequest(WatchExecutionContext ctx)
             throws UnsupportedEncodingException, WatchExecutionException, NotWhitelistedException {
 
-        URI uri = getRenderedUri(ctx);
+        WebhookAccount webhookAccount = lookupAccount(ctx);
+        Method method = this.method;
+        URI uri = this.uri;
+        TemplateScript.Factory pathTemplateScriptFactory = this.pathTemplateScriptFactory;
+        TemplateScript.Factory queryParamsTemplateScriptFactory = this.queryParamsTemplateScriptFactory;
+        Map<String, TemplateScript.Factory> headerTemplateScriptFactories = this.headerTemplateScriptFactories;
+        Auth auth = this.auth;
 
-        checkWhitelist(ctx, uri);
+        if (webhookAccount != null) {
+            ScriptService scriptService = ctx.getScriptService();
 
-        HttpUriRequest result = createHttpRequest(uri, method);
+            if (method == null) {
+                method = webhookAccount.getMethod();
+            }
 
-        Map<String, String> renderedHeaders = getRenderedHeaders(ctx);
-        for (Map.Entry<String, String> header : renderedHeaders.entrySet()) {
-            result.setHeader(header.getKey(), header.getValue());
+            if (uri == null) {
+                uri = webhookAccount.getUrl();
+            }
+
+            if (pathTemplateScriptFactory == null) {
+                pathTemplateScriptFactory = compileAccountTemplate(scriptService, "path", webhookAccount.getPath());
+            }
+
+            if (queryParamsTemplateScriptFactory == null) {
+                queryParamsTemplateScriptFactory = compileAccountTemplate(scriptService, "query_params", webhookAccount.getQueryParams());
+            }
+
+            Map<String, TemplateScript.Factory> mergedHeaderTemplateScriptFactories = new HashMap<>();
+            for (Map.Entry<String, String> header : webhookAccount.getHeaders().entrySet()) {
+                mergedHeaderTemplateScriptFactories.put(header.getKey(),
+                        compileAccountTemplate(scriptService, "headers." + header.getKey(), header.getValue()));
+            }
+            mergedHeaderTemplateScriptFactories.putAll(headerTemplateScriptFactories);
+            headerTemplateScriptFactories = mergedHeaderTemplateScriptFactories;
+
+            if (auth == null) {
+                auth = webhookAccount.getAuth();
+            }
+        }
+
+        if (method == null) {
+            method = Method.POST;
+        }
+
+        URI renderedUri = getRenderedUri(ctx, uri, pathTemplateScriptFactory, queryParamsTemplateScriptFactory);
+
+        checkWhitelist(ctx, renderedUri);
+
+        HttpUriRequest result = createHttpRequest(renderedUri, method);
+
+        Map<String, Object> runtimeData = ctx.getTemplateScriptParamsAsMap();
+        for (Map.Entry<String, TemplateScript.Factory> header : headerTemplateScriptFactories.entrySet()) {
+            // HttpClient matches header names case-insensitively here, so request headers replace account headers of any case
+            result.setHeader(header.getKey(), header.getValue().newInstance(runtimeData).execute());
         }
 
         if (auth instanceof BasicAuth) {
@@ -201,6 +254,9 @@ public class HttpRequestConfig extends WatchElement implements ToXContentObject 
 
         if (accept == null && this.headers.containsKey(HttpHeaders.ACCEPT)) {
             accept = this.headers.get(HttpHeaders.ACCEPT);
+        } else if (accept == null && request.containsHeader(HttpHeaders.ACCEPT)) {
+            // The Accept header may come from a WebhookAccount
+            accept = request.getFirstHeader(HttpHeaders.ACCEPT).getValue();
         }
 
         if (accept != null) {
@@ -247,26 +303,53 @@ public class HttpRequestConfig extends WatchElement implements ToXContentObject 
         }
     }
 
-    private URI getRenderedUri(WatchExecutionContext ctx) throws WatchExecutionException {
+    private WebhookAccount lookupAccount(WatchExecutionContext ctx) throws WatchExecutionException {
+        if (account == null) {
+            return null;
+        }
+
         try {
-            if (this.path == null && this.queryParams == null) {
-                return this.uri;
+            return ctx.lookupAccount(account, WebhookAccount.class);
+        } catch (NoSuchAccountException e) {
+            throw new WatchExecutionException(e.getMessage(), e, null);
+        }
+    }
+
+    private static TemplateScript.Factory compileAccountTemplate(ScriptService scriptService, String attribute, String source)
+            throws WatchExecutionException {
+        if (source == null) {
+            return null;
+        }
+
+        try {
+            return scriptService.compile(new Script(ScriptType.INLINE, Script.DEFAULT_TEMPLATE_LANG, source, Collections.emptyMap()),
+                    SignalsScriptContextFactory.TEMPLATE_CONTEXT);
+        } catch (ScriptException e) {
+            throw new WatchExecutionException("Invalid template in attribute " + attribute + " of webhook account: " + e.getMessage(), e, null);
+        }
+    }
+
+    private static URI getRenderedUri(WatchExecutionContext ctx, URI uri, TemplateScript.Factory pathTemplateScriptFactory,
+            TemplateScript.Factory queryParamsTemplateScriptFactory) throws WatchExecutionException {
+        try {
+            if (pathTemplateScriptFactory == null && queryParamsTemplateScriptFactory == null) {
+                return uri;
             }
 
-            String renderedPath = this.uri.getPath();
-            String renderedQueryParams = this.uri.getQuery();
+            String renderedPath = uri.getPath();
+            String renderedQueryParams = uri.getQuery();
 
             Map<String, Object> runtimeData = ctx.getTemplateScriptParamsAsMap();
 
-            if (this.pathTemplateScriptFactory != null) {
-                renderedPath = this.pathTemplateScriptFactory.newInstance(runtimeData).execute();
+            if (pathTemplateScriptFactory != null) {
+                renderedPath = pathTemplateScriptFactory.newInstance(runtimeData).execute();
             }
 
-            if (this.queryParamsTemplateScriptFactory != null) {
-                renderedQueryParams = this.queryParamsTemplateScriptFactory.newInstance(runtimeData).execute();
+            if (queryParamsTemplateScriptFactory != null) {
+                renderedQueryParams = queryParamsTemplateScriptFactory.newInstance(runtimeData).execute();
             }
 
-            return new URI(this.uri.getScheme(), this.uri.getAuthority(), renderedPath, renderedQueryParams, this.uri.getFragment());
+            return new URI(uri.getScheme(), uri.getAuthority(), renderedPath, renderedQueryParams, uri.getFragment());
         } catch (URISyntaxException e) {
             throw new WatchExecutionException(e.getMessage(), null);
         }
@@ -297,14 +380,6 @@ public class HttpRequestConfig extends WatchElement implements ToXContentObject 
         } catch (Exception e) {
             throw new WatchExecutionException("Failed to read body from runtime data using JSON Path: " + jsonBodyFrom.getPath(), e, null);
         }
-    }
-
-    private Map<String, String> getRenderedHeaders(WatchExecutionContext ctx) {
-        Map<String, Object> runtimeData = ctx.getTemplateScriptParamsAsMap();
-
-        return this.headerTemplateScriptFactories.entrySet()
-                .stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().newInstance(runtimeData).execute()));
     }
 
     @Override
@@ -343,6 +418,10 @@ public class HttpRequestConfig extends WatchElement implements ToXContentObject 
             builder.field("accept", accept);
         }
 
+        if (account != null) {
+            builder.field("account", account);
+        }
+
         builder.endObject();
 
         return builder;
@@ -351,6 +430,12 @@ public class HttpRequestConfig extends WatchElement implements ToXContentObject 
     public static HttpRequestConfig create(WatchInitializationService watchInitService, DocNode objectNode)
             throws ConfigValidationException {
         HttpRequestConfig result = createWithoutCompilation(objectNode);
+
+        if (result.account != null) {
+            ValidationErrors validationErrors = new ValidationErrors();
+            watchInitService.verifyAccount(result.account, WebhookAccount.class, validationErrors, objectNode);
+            validationErrors.throwExceptionForPresentErrors();
+        }
 
         result.compileScripts(watchInitService);
 
@@ -362,8 +447,11 @@ public class HttpRequestConfig extends WatchElement implements ToXContentObject 
         ValidationErrors validationErrors = new ValidationErrors();
         ValidatingDocNode vJsonNode = new ValidatingDocNode(objectNode, validationErrors);
 
-        Method method = vJsonNode.get("method").withDefault(Method.POST).asEnum(Method.class);
-        URI uri = vJsonNode.get("url").required().asURI();
+        String account = vJsonNode.get("account").asString();
+        // With an account, method and url may come from the account; these are resolved on execution
+        Method method = account == null ? vJsonNode.get("method").withDefault(Method.POST).asEnum(Method.class)
+                : vJsonNode.get("method").asEnum(Method.class);
+        URI uri = account == null ? vJsonNode.get("url").required().asURI() : vJsonNode.get("url").asURI();
         String body = vJsonNode.get("body").asString();
         JsonPath jsonBodyFrom = vJsonNode.get("json_body_from").asJsonPath();
         String path = vJsonNode.get("path").asString();
@@ -394,10 +482,12 @@ public class HttpRequestConfig extends WatchElement implements ToXContentObject 
 
         validationErrors.throwExceptionForPresentErrors();
 
-        return new HttpRequestConfig(method, uri, path, queryParams, body, jsonBodyFrom, headers, auth, accept);
+        HttpRequestConfig result = new HttpRequestConfig(method, uri, path, queryParams, body, jsonBodyFrom, headers, auth, accept);
+        result.account = account;
+        return result;
     }
 
-    private static Map<String, String> extractHeadersFromDocNode(ValidatingDocNode vJsonNode, ValidationErrors validationErrors) {
+    static Map<String, String> extractHeadersFromDocNode(ValidatingDocNode vJsonNode, ValidationErrors validationErrors) {
         if (!vJsonNode.hasNonNull("headers")) {
             return new HashMap<>();
         }
@@ -418,6 +508,14 @@ public class HttpRequestConfig extends WatchElement implements ToXContentObject 
 
     public void setAuth(Auth auth) {
         this.auth = auth;
+    }
+
+    public String getAccount() {
+        return account;
+    }
+
+    public void setAccount(String account) {
+        this.account = account;
     }
 
     public enum Method {
