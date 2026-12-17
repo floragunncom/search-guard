@@ -180,16 +180,17 @@ public class HttpRequestConfig extends WatchElement implements ToXContentObject 
                 method = webhookAccount.getMethod();
             }
 
+            // A request URL replaces the whole account URL, so the account path and query params only apply to the account URL
             if (uri == null) {
                 uri = webhookAccount.getUrl();
-            }
 
-            if (pathTemplateScriptFactory == null) {
-                pathTemplateScriptFactory = compileAccountTemplate(scriptService, "path", webhookAccount.getPath());
-            }
+                if (pathTemplateScriptFactory == null) {
+                    pathTemplateScriptFactory = compileAccountTemplate(scriptService, "path", webhookAccount.getPath());
+                }
 
-            if (queryParamsTemplateScriptFactory == null) {
-                queryParamsTemplateScriptFactory = compileAccountTemplate(scriptService, "query_params", webhookAccount.getQueryParams());
+                if (queryParamsTemplateScriptFactory == null) {
+                    queryParamsTemplateScriptFactory = compileAccountTemplate(scriptService, "query_params", webhookAccount.getQueryParams());
+                }
             }
 
             Map<String, TemplateScript.Factory> mergedHeaderTemplateScriptFactories = new HashMap<>();
