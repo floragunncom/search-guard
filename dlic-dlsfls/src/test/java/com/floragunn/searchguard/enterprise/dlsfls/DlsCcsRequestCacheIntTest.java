@@ -17,7 +17,6 @@ package com.floragunn.searchguard.enterprise.dlsfls;
 import static com.floragunn.searchguard.test.RestMatchers.isOk;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.greaterThan;
 
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
@@ -33,8 +32,8 @@ import com.floragunn.searchguard.test.helper.cluster.LocalCluster;
 
 /**
  * With ccs_minimize_roundtrips=false, the shards of the remote cluster get the shard search requests directly from
- * the coordinating cluster. On the remote cluster, DLS is then only applied on the shard level. A DLS query which
- * uses "now" must keep such a search out of the shard request cache.
+ * the coordinating cluster. On the remote cluster, DLS is then only applied on the shard level. As the key of the shard
+ * request cache contains no user information, a DLS restricted search must stay out of the shard request cache.
  */
 public class DlsCcsRequestCacheIntTest {
 
@@ -82,9 +81,9 @@ public class DlsCcsRequestCacheIntTest {
     }
 
     @Test
-    public void search_dlsQueryWithoutNow_isCached() throws Exception {
+    public void search_dlsQueryWithoutNow_isNotCached() throws Exception {
         search(INDEX_TERM_DLS);
-        assertThat(requestCacheMissCount(INDEX_TERM_DLS), greaterThan(0));
+        assertThat(requestCacheMissCount(INDEX_TERM_DLS), equalTo(0));
     }
 
     @Test

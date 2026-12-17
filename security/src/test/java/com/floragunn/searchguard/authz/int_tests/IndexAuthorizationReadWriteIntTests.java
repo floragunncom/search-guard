@@ -484,6 +484,30 @@ public class IndexAuthorizationReadWriteIntTests {
     }
 
     @Test
+    public void deleteAndUpdateDocument_bulk_alias() throws Exception {
+        try (GenericRestClient restClient = cluster.getRestClient(user);
+                GenericRestClient adminRestClient = cluster.getAdminCertRestClient().trackResources()) {
+            // Initialization
+            {
+                HttpResponse httpResponse = adminRestClient.putJson("/index_aw1/_doc/bulk_alias_test_delete?refresh=true", DocNode.of("a", 1));
+                assertThat(httpResponse, isCreated());
+                httpResponse = adminRestClient.putJson("/index_aw1/_doc/bulk_alias_test_update?refresh=true", DocNode.of("a", 1));
+                assertThat(httpResponse, isCreated());
+            }
+
+            HttpResponse httpResponse = restClient.putNdJson("/_bulk?refresh=true", //
+                    DocNode.of("delete._index", "alias_ab1w", "delete._id", "bulk_alias_test_delete"), //
+                    DocNode.of("update._index", "alias_ab1w", "update._id", "bulk_alias_test_update"), DocNode.of("doc.b", 2) //
+            );
+
+            assertThat(httpResponse,
+                    containsExactly(index_aw1).at("items[*].delete[?(@.result == 'deleted')]._index").but(user.indexMatcher("write")).whenEmpty(200));
+            assertThat(httpResponse,
+                    containsExactly(index_aw1).at("items[*].update[?(@.result == 'updated')]._index").but(user.indexMatcher("write")).whenEmpty(200));
+        }
+    }
+
+    @Test
     public void putDocument_noExistingIndex() throws Exception {
         try (GenericRestClient restClient = cluster.getRestClient(user).trackResources(cluster.getAdminCertRestClient())) {
             restClient.deleteWhenClosed("/index_bwx1");

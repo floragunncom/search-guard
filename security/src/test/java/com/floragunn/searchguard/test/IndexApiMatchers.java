@@ -1144,6 +1144,13 @@ public class IndexApiMatchers {
 
         IndexMatcher aggregateTerm(String term);
 
+        /**
+         * Matches hits.total.value of a search response against the number of documents of this matcher
+         */
+        default IndexMatcher totalHits() {
+            throw new UnsupportedOperationException("totalHits() is not supported by " + this);
+        }
+
         IndexMatcher withFailureStore();
 
         boolean isEmpty();
@@ -1300,6 +1307,11 @@ public class IndexApiMatchers {
         @Override
         public IndexMatcher aggregateTerm(String term) {
             return new TermAggregationMatcher(term, indexNameMap, containsSearchGuardIndices, containsEsInternalIndices, this);
+        }
+
+        @Override
+        public IndexMatcher totalHits() {
+            return new TotalHitsMatcher(indexNameMap, containsSearchGuardIndices, containsEsInternalIndices, statusCodeWhenEmpty, this);
         }
 
         @Override
@@ -1526,6 +1538,73 @@ public class IndexApiMatchers {
             return base.covers(testIndex);
         }
 
+    }
+
+    static class TotalHitsMatcher extends AbstractIndexMatcher implements IndexMatcher {
+
+        private final AbstractIndexMatcher base;
+
+        TotalHitsMatcher(Map<String, TestIndexLike> indexNameMap, boolean containsSearchGuardIndices, boolean containsEsInternalIndices,
+                int statusCodeWhenEmpty, AbstractIndexMatcher base) {
+            super(indexNameMap, containsSearchGuardIndices, containsEsInternalIndices, "hits.total.value", statusCodeWhenEmpty);
+            this.base = base;
+        }
+
+        @Override
+        public void describeTo(Description description) {
+            description.appendText("hits.total.value ").appendValue(expectedTotalHits()).appendText(" for ");
+            base.describeTo(description);
+        }
+
+        @Override
+        protected boolean matchesImpl(Collection<?> collection, Description mismatchDescription, GenericRestClient.HttpResponse response) {
+            Object totalHits = collection.iterator().next();
+
+            if (!(totalHits instanceof Number) || ((Number) totalHits).intValue() != expectedTotalHits()) {
+                mismatchDescription.appendText("hits.total.value was ").appendValue(totalHits).appendText("; expected: ")
+                        .appendValue(expectedTotalHits()).appendText("\n\n").appendText(formatResponse(response));
+                return false;
+            }
+
+            return true;
+        }
+
+        private int expectedTotalHits() {
+            return indexNameMap.values().stream().mapToInt(indexLike -> indexLike.getDocuments().size()).sum();
+        }
+
+        @Override
+        public IndexMatcher but(IndexMatcher other) {
+            AbstractIndexMatcher base = (AbstractIndexMatcher) this.base.but(other);
+            return new TotalHitsMatcher(base.indexNameMap, base.containsSearchGuardIndices, base.containsEsInternalIndices, base.statusCodeWhenEmpty,
+                    base);
+        }
+
+        @Override
+        public boolean isCoveredBy(IndexMatcher other) {
+            return base.isCoveredBy(other);
+        }
+
+        @Override
+        public IndexMatcher at(String jsonPath) {
+            throw new UnsupportedOperationException("The JSON path of totalHits() is fixed");
+        }
+
+        @Override
+        public IndexMatcher whenEmpty(int statusCode) {
+            AbstractIndexMatcher base = (AbstractIndexMatcher) this.base.whenEmpty(statusCode);
+            return new TotalHitsMatcher(base.indexNameMap, base.containsSearchGuardIndices, base.containsEsInternalIndices, statusCode, base);
+        }
+
+        @Override
+        public IndexMatcher withFailureStore() {
+            throw new UnsupportedOperationException("Not supported yet.");
+        }
+
+        @Override
+        public boolean covers(TestIndex testIndex) {
+            return base.covers(testIndex);
+        }
     }
 
     private static boolean isFailureStoreBackingIndex(String indexName) {

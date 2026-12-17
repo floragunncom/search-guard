@@ -19,6 +19,7 @@ package com.floragunn.searchguard.enterprise.dlsfls.int_tests;
 
 import static com.floragunn.searchguard.test.IndexApiMatchers.containsExactly;
 import static com.floragunn.searchguard.test.IndexApiMatchers.limitedTo;
+import static com.floragunn.searchguard.test.IndexApiMatchers.limitedToNone;
 import static com.floragunn.searchguard.test.IndexApiMatchers.searchGuardIndices;
 import static com.floragunn.searchguard.test.IndexApiMatchers.unlimited;
 import static com.floragunn.searchguard.test.IndexApiMatchers.unlimitedIncludingSearchGuardIndices;
@@ -61,17 +62,22 @@ import com.floragunn.searchguard.test.helper.cluster.LocalCluster;
 
 @RunWith(Parameterized.class)
 public class DlsReadOnlyIntTests {
+    // No replicas: each shard copy has its own request cache, so the request cache tests must hit the same copy with every search
     static TestIndex index_1 = TestIndex.name("index_1").documentCount(100).seed(1).attr("prefix", "a").attr("suggest", "suggest_value")
-            .fieldMapping("suggest", DocNode.of("type", "completion")).setting("index.number_of_shards", 5).build();
+            .fieldMapping("suggest", DocNode.of("type", "completion")).setting("index.number_of_shards", 5).setting("index.number_of_replicas", 0)
+            .build();
     static TestIndex index_2 = TestIndex.name("index_2").documentCount(110).seed(2).attr("prefix", "a").attr("suggest", "suggest_value")
-            .fieldMapping("suggest", DocNode.of("type", "completion")).setting("index.number_of_shards", 5).build();
+            .fieldMapping("suggest", DocNode.of("type", "completion")).setting("index.number_of_shards", 5).setting("index.number_of_replicas", 0)
+            .build();
     static TestIndex index_3 = TestIndex.name("index_3").documentCount(51).seed(4).attr("prefix", "b").attr("suggest", "suggest_value")
-            .fieldMapping("suggest", DocNode.of("type", "completion")).setting("index.number_of_shards", 5).build();
+            .fieldMapping("suggest", DocNode.of("type", "completion")).setting("index.number_of_shards", 5).setting("index.number_of_replicas", 0)
+            .build();
     static TestIndex index_hidden = TestIndex.name("index_hidden").documentCount(52).hidden().seed(8).attr("prefix", "h").build();
     static TestIndex user_dept_terms_lookup = TestIndex.name("user_dept_terms_lookup").documentCount(0).customDocument("limited_user_index_1_dept_D_terms_lookup", ImmutableMap.of("dept", "dept_d")).hidden().build();
 
     static TestAlias alias_1 = new TestAlias("alias_1", index_1);
     static TestAlias alias_12 = new TestAlias("alias_12", index_1, index_2);
+    static TestAlias alias_12w = new TestAlias("alias_12w", index_1, index_2).writeIndex(index_2);
 
     static TestSgConfig.User LIMITED_USER_INDEX_1_DEPT_A = new TestSgConfig.User("limited_user_index_1_dept_A")//
             .description("dept_a in index_1")//
@@ -79,7 +85,8 @@ public class DlsReadOnlyIntTests {
                     new Role("r1")//
                             .clusterPermissions("SGS_CLUSTER_COMPOSITE_OPS_RO", "SGS_CLUSTER_MONITOR")//
                             .indexPermissions("SGS_READ").dls(DocNode.of("prefix.dept.value", "dept_a")).on("index_1"))//
-            .indexMatcher("read", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_a"))));
+            .indexMatcher("read", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_a"))))//
+            .indexMatcher("read_alias_12w", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_a"))));
 
     static TestSgConfig.User LIMITED_USER_INDEX_1_DEPT_D = new TestSgConfig.User("limited_user_index_1_dept_D")//
             .description("dept_d in index_1")//
@@ -87,7 +94,8 @@ public class DlsReadOnlyIntTests {
                     new Role("r1")//
                             .clusterPermissions("SGS_CLUSTER_COMPOSITE_OPS_RO", "SGS_CLUSTER_MONITOR")//
                             .indexPermissions("SGS_READ").dls(DocNode.of("prefix.dept.value", "dept_d")).on("index_1"))//
-            .indexMatcher("read", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))));
+            .indexMatcher("read", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))))//
+            .indexMatcher("read_alias_12w", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))));
 
     static TestSgConfig.User LIMITED_USER_INDEX_1_HIDDEN_DEPT_A = new TestSgConfig.User("limited_user_index_1_hidden_dept_A")//
             .description("dept_a in index_1 and index_hidden")//
@@ -96,7 +104,8 @@ public class DlsReadOnlyIntTests {
                             .clusterPermissions("SGS_CLUSTER_COMPOSITE_OPS_RO", "SGS_CLUSTER_MONITOR")//
                             .indexPermissions("SGS_READ").dls(DocNode.of("prefix.dept.value", "dept_a")).on("index_1", "index_hidden"))//
             .indexMatcher("read", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_a")),
-                    index_hidden.filteredBy(node -> node.getAsString("dept").startsWith("dept_a"))));
+                    index_hidden.filteredBy(node -> node.getAsString("dept").startsWith("dept_a"))))//
+            .indexMatcher("read_alias_12w", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_a"))));
 
     static TestSgConfig.User LIMITED_USER_INDEX_1_DEPT_A_INDEX_2_DEPT_D = new TestSgConfig.User("limited_user_index_1_dept_A_index_2_dept_D")//
             .description("dept_a in index_1; dept_d in index_2")//
@@ -106,6 +115,8 @@ public class DlsReadOnlyIntTests {
                             .indexPermissions("SGS_READ").dls(DocNode.of("prefix.dept.value", "dept_a")).on("index_1")//
                             .indexPermissions("SGS_READ").dls(DocNode.of("prefix.dept.value", "dept_d")).on("index_2"))//
             .indexMatcher("read", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_a")),
+                    index_2.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))))//
+            .indexMatcher("read_alias_12w", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_a")),
                     index_2.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))));
 
     static TestSgConfig.User LIMITED_USER_ALIAS_1_DEPT_A = new TestSgConfig.User("limited_user_alias_1_dept_A")//
@@ -115,7 +126,9 @@ public class DlsReadOnlyIntTests {
                             .clusterPermissions("SGS_CLUSTER_COMPOSITE_OPS_RO", "SGS_CLUSTER_MONITOR")//
                             .aliasPermissions("SGS_READ").dls(DocNode.of("prefix.dept.value", "dept_a")).on("alias_1"))//
             .indexMatcher("read", limitedTo(alias_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_a")),
-                    index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_a"))));
+                    index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_a"))))//
+            // Privileges granted on an alias only apply to requests which name that alias
+            .indexMatcher("read_alias_12w", limitedToNone());
 
     static TestSgConfig.User LIMITED_USER_ALIAS_12_DEPT_D = new TestSgConfig.User("limited_user_alias_12_dept_D")//
             .description("dept_d in alias_12")//
@@ -124,7 +137,9 @@ public class DlsReadOnlyIntTests {
                             .clusterPermissions("SGS_CLUSTER_COMPOSITE_OPS_RO", "SGS_CLUSTER_MONITOR")//
                             .aliasPermissions("SGS_READ").dls(DocNode.of("prefix.dept.value", "dept_d")).on("alias_12"))//
             .indexMatcher("read", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_d")),
-                    index_2.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))));
+                    index_2.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))))//
+            // Privileges granted on an alias only apply to requests which name that alias
+            .indexMatcher("read_alias_12w", limitedToNone());
 
     static TestSgConfig.User LIMITED_USER_ALIAS_12_DEPT_D_INDEX_1_DEPT_A = new TestSgConfig.User("limited_user_alias_12_dept_D_index_1_dept_a")//
             .description("dept_d in alias_12; additionally dept_a in index_1")//
@@ -138,7 +153,30 @@ public class DlsReadOnlyIntTests {
                     limitedTo(
                             index_1.filteredBy(
                                     node -> node.getAsString("dept").startsWith("dept_d") || node.getAsString("dept").startsWith("dept_a")),
-                            index_2.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))));
+                            index_2.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))))//
+            // Access to alias_12w is only granted for index_1 (via r2); the DLS rule of alias_12 still applies to its member index_1
+            .indexMatcher("read_alias_12w", limitedTo(index_1.filteredBy(
+                    node -> node.getAsString("dept").startsWith("dept_d") || node.getAsString("dept").startsWith("dept_a"))));
+
+    static TestSgConfig.User LIMITED_USER_ALIAS_12W = new TestSgConfig.User("limited_user_alias_12w")//
+            .description("alias_12w (with write index)")//
+            .roles(//
+                    new Role("r1")//
+                            .clusterPermissions("SGS_CLUSTER_COMPOSITE_OPS_RO", "SGS_CLUSTER_MONITOR")//
+                            .aliasPermissions("SGS_READ").on("alias_12w"))//
+            .indexMatcher("read", limitedTo(index_1, index_2))//
+            .indexMatcher("read_alias_12w", limitedTo(index_1, index_2));
+
+    static TestSgConfig.User LIMITED_USER_ALIAS_12W_DEPT_D = new TestSgConfig.User("limited_user_alias_12w_dept_D")//
+            .description("dept_d in alias_12w (with write index)")//
+            .roles(//
+                    new Role("r1")//
+                            .clusterPermissions("SGS_CLUSTER_COMPOSITE_OPS_RO", "SGS_CLUSTER_MONITOR")//
+                            .aliasPermissions("SGS_READ").dls(DocNode.of("prefix.dept.value", "dept_d")).on("alias_12w"))//
+            .indexMatcher("read", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_d")),
+                    index_2.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))))//
+            .indexMatcher("read_alias_12w", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_d")),
+                    index_2.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))));
 
     static TestSgConfig.User LIMITED_USER_INDEX_1_DEPT_D_TERMS_LOOKUP = new TestSgConfig.User("limited_user_index_1_dept_D_terms_lookup")//
             .description("dept_d in index_1 with terms lookup")//
@@ -149,7 +187,8 @@ public class DlsReadOnlyIntTests {
                             .dls(DocNode.of("terms",
                                     DocNode.of("dept", DocNode.of("index", "user_dept_terms_lookup", "id", "${user.name}", "path", "dept"))))
                             .on("index_1"))//
-            .indexMatcher("read", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))));
+            .indexMatcher("read", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))))//
+            .indexMatcher("read_alias_12w", limitedTo(index_1.filteredBy(node -> node.getAsString("dept").startsWith("dept_d"))));
 
     /*
     static TestSgConfig.User LIMITED_USER_B1 = new TestSgConfig.User("limited_user_B1")//
@@ -244,7 +283,8 @@ public class DlsReadOnlyIntTests {
             )//
             .indexMatcher("read", unlimited())//
             .indexMatcher("read_top_level", unlimited())//
-            .indexMatcher("get_alias", unlimited());
+            .indexMatcher("get_alias", unlimited())//
+            .indexMatcher("read_alias_12w", unlimited());
 
     /**
      * The SUPER_UNLIMITED_USER authenticates with an admin cert, which will cause all access control code to be skipped.
@@ -255,18 +295,20 @@ public class DlsReadOnlyIntTests {
             .adminCertUser()//
             .indexMatcher("read", unlimitedIncludingSearchGuardIndices())//
             .indexMatcher("read_top_level", unlimitedIncludingSearchGuardIndices())//
-            .indexMatcher("get_alias", unlimitedIncludingSearchGuardIndices());
+            .indexMatcher("get_alias", unlimitedIncludingSearchGuardIndices())//
+            .indexMatcher("read_alias_12w", unlimitedIncludingSearchGuardIndices());
 
     static List<TestSgConfig.User> USERS = ImmutableList.of(LIMITED_USER_INDEX_1_DEPT_A, LIMITED_USER_INDEX_1_DEPT_D,
             LIMITED_USER_INDEX_1_HIDDEN_DEPT_A, LIMITED_USER_INDEX_1_DEPT_A_INDEX_2_DEPT_D, LIMITED_USER_ALIAS_1_DEPT_A, LIMITED_USER_ALIAS_12_DEPT_D,
-            LIMITED_USER_ALIAS_12_DEPT_D_INDEX_1_DEPT_A, LIMITED_USER_INDEX_1_DEPT_D_TERMS_LOOKUP, UNLIMITED_USER, SUPER_UNLIMITED_USER);
+            LIMITED_USER_ALIAS_12_DEPT_D_INDEX_1_DEPT_A, LIMITED_USER_ALIAS_12W, LIMITED_USER_ALIAS_12W_DEPT_D, LIMITED_USER_INDEX_1_DEPT_D_TERMS_LOOKUP,
+            UNLIMITED_USER, SUPER_UNLIMITED_USER);
 
     static final TestSgConfig.DlsFls DLSFLS = new TestSgConfig.DlsFls().metrics("detailed");
 
     @ClassRule
     public static LocalCluster cluster = new LocalCluster.Builder().sslEnabled().enterpriseModulesEnabled().users(USERS)//
             .indices(index_1, index_2, index_3, index_hidden, user_dept_terms_lookup)//
-            .aliases(alias_1, alias_12)//
+            .aliases(alias_1, alias_12, alias_12w)//
             .authzDebug(true)//
             .logRequests()//
             .dlsFls(DLSFLS)//
@@ -379,7 +421,8 @@ public class DlsReadOnlyIntTests {
     public void search_alias_ignoreUnavailable() throws Exception {
         try (GenericRestClient restClient = cluster.getRestClient(user)) {
             HttpResponse httpResponse = restClient.get("alias_12/_search?size=1000&ignore_unavailable=true");
-            if (containsExactly(index_1, index_1).at("hits.hits[*]").but(user.indexMatcher("read")).isEmpty() || user == LIMITED_USER_ALIAS_1_DEPT_A) {
+            if (containsExactly(index_1, index_1).at("hits.hits[*]").but(user.indexMatcher("read")).isEmpty() || user == LIMITED_USER_ALIAS_1_DEPT_A
+                    || user == LIMITED_USER_ALIAS_12W || user == LIMITED_USER_ALIAS_12W_DEPT_D) {
                 assertThat(httpResponse, isOk());
             } else {
                 assertThat(httpResponse, containsExactly(index_1, index_2).at("hits.hits[*]").but(user.indexMatcher("read")).whenEmpty(200));
@@ -448,11 +491,58 @@ public class DlsReadOnlyIntTests {
             GenericRestClient.HttpResponse response = client.postJson("/alias_12/_search?ignore_unavailable=true",
                     DocNode.of("query.match_all", DocNode.EMPTY, "aggs.test_agg.terms.field", "dept.keyword"));
 
-            if (containsExactly(index_1, index_1).at("hits.hits[*]").but(user.indexMatcher("read")).isEmpty() || user == LIMITED_USER_ALIAS_1_DEPT_A) {
+            if (containsExactly(index_1, index_1).at("hits.hits[*]").but(user.indexMatcher("read")).isEmpty() || user == LIMITED_USER_ALIAS_1_DEPT_A
+                    || user == LIMITED_USER_ALIAS_12W || user == LIMITED_USER_ALIAS_12W_DEPT_D) {
                 assertThat(response, isOk());
             } else {
                 assertThat(response, containsExactly(index_1, index_2).aggregateTerm("dept").at("aggregations.test_agg.buckets")
                         .but(user.indexMatcher("read")).whenEmpty(200));
+            }
+        }
+    }
+
+    @Test
+    public void search_writeIndexAlias_size0() throws Exception {
+        try (GenericRestClient restClient = cluster.getRestClient(user)) {
+            HttpResponse httpResponse = restClient.get("alias_12w/_search?size=0&ignore_unavailable=true");
+            assertThat(httpResponse, containsExactly(index_1, index_2).totalHits().but(user.indexMatcher("read_alias_12w")).whenEmpty(200));
+        }
+    }
+
+    @Test
+    public void search_writeIndexAlias_size0_aggregation() throws Exception {
+        try (GenericRestClient client = cluster.getRestClient(user)) {
+            GenericRestClient.HttpResponse response = client.postJson("/alias_12w/_search?ignore_unavailable=true",
+                    DocNode.of("size", 0, "query.match_all", DocNode.EMPTY, "aggs.test_agg.terms.field", "dept.keyword"));
+
+            if (containsExactly(index_1, index_2).but(user.indexMatcher("read_alias_12w")).isEmpty()) {
+                assertThat(response, containsExactly(index_1, index_2).totalHits().but(user.indexMatcher("read_alias_12w")).whenEmpty(200));
+            } else {
+                assertThat(response, containsExactly(index_1, index_2).aggregateTerm("dept").at("aggregations.test_agg.buckets")
+                        .but(user.indexMatcher("read_alias_12w")).whenEmpty(200));
+            }
+        }
+    }
+
+    /**
+     * The key of the shard request cache contains no user information. Thus, a restricted result cached for this user must not
+     * be served to an unrestricted user afterwards.
+     */
+    @Test
+    public void search_writeIndexAlias_thenUnlimitedUser() throws Exception {
+        try (GenericRestClient adminCertClient = cluster.getAdminCertRestClient()) {
+            assertThat(adminCertClient.post("/index_1,index_2/_cache/clear?request=true"), isOk());
+        }
+
+        for (TestSgConfig.User searchingUser : List.of(user, UNLIMITED_USER)) {
+            try (GenericRestClient restClient = cluster.getRestClient(searchingUser)) {
+                HttpResponse httpResponse = restClient.get("alias_12w/_search?size=0&ignore_unavailable=true");
+                assertThat(httpResponse,
+                        containsExactly(index_1, index_2).totalHits().but(searchingUser.indexMatcher("read_alias_12w")).whenEmpty(200));
+
+                httpResponse = restClient.get("alias_12w/_search?size=1000&request_cache=true&ignore_unavailable=true");
+                assertThat(httpResponse,
+                        containsExactly(index_1, index_2).at("hits.hits[*]").but(searchingUser.indexMatcher("read_alias_12w")).whenEmpty(200));
             }
         }
     }
@@ -514,7 +604,8 @@ public class DlsReadOnlyIntTests {
 
         try (GenericRestClient restClient = cluster.getRestClient(user)) {
             HttpResponse httpResponse = restClient.get("/alias_1/_doc/" + testDocument1a1.getId());
-            if (containsExactly(index_1).isCoveredBy(user.indexMatcher("read")) && user != LIMITED_USER_ALIAS_12_DEPT_D) {
+            if (containsExactly(index_1).isCoveredBy(user.indexMatcher("read")) && user != LIMITED_USER_ALIAS_12_DEPT_D
+                    && user != LIMITED_USER_ALIAS_12W && user != LIMITED_USER_ALIAS_12W_DEPT_D) {
                 if (containsExactly(index_1).but(user.indexMatcher("read")).containsDocument(testDocument1a1.getId())) {
                     assertThat(httpResponse, isOk());
                 } else {
@@ -533,7 +624,8 @@ public class DlsReadOnlyIntTests {
 
         try (GenericRestClient restClient = cluster.getRestClient(user)) {
             HttpResponse httpResponse = restClient.get("/alias_1/_doc/" + testDocument1d.getId());
-            if (containsExactly(index_1).isCoveredBy(user.indexMatcher("read")) && user != LIMITED_USER_ALIAS_12_DEPT_D) {
+            if (containsExactly(index_1).isCoveredBy(user.indexMatcher("read")) && user != LIMITED_USER_ALIAS_12_DEPT_D
+                    && user != LIMITED_USER_ALIAS_12W && user != LIMITED_USER_ALIAS_12W_DEPT_D) {
                 if (containsExactly(index_1).but(user.indexMatcher("read")).containsDocument(testDocument1d.getId())) {
                     assertThat(httpResponse, isOk());
                 } else {
