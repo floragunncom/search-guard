@@ -46,6 +46,7 @@ import org.elasticsearch.action.admin.indices.analyze.AnalyzeAction;
 import org.elasticsearch.action.admin.indices.create.CreateIndexRequest;
 import org.elasticsearch.action.admin.indices.mapping.put.PutMappingRequest;
 import org.elasticsearch.action.admin.indices.resolve.ResolveIndexAction;
+import org.elasticsearch.action.admin.indices.rollover.RolloverRequest;
 import org.elasticsearch.action.admin.indices.shrink.ResizeRequest;
 import org.elasticsearch.action.bulk.BulkRequest;
 import org.elasticsearch.action.datastreams.ModifyDataStreamsAction;
@@ -250,9 +251,44 @@ public class ActionRequestIntrospector {
 
                 // ResizeRequest returns incorrect indicesOptions, so we hardcode them here
                 ResizeRequest resizeRequest = (ResizeRequest) request;
+                CreateIndexRequest targetIndexRequest = resizeRequest.getTargetIndexRequest();
 
-                return new ActionRequestInfo(resizeRequest.getSourceIndex(), EXACT, IndicesRequestInfo.Scope.ANY).additional(
-                        Action.AdditionalDimension.RESIZE_TARGET, ((ResizeRequest) request).getTargetIndexRequest(), IndicesRequestInfo.Scope.ANY);
+                ActionRequestInfo result = new ActionRequestInfo(resizeRequest.getSourceIndex(), EXACT, IndicesRequestInfo.Scope.ANY)
+                        .additional(Action.AdditionalDimension.RESIZE_TARGET, targetIndexRequest, IndicesRequestInfo.Scope.ANY);
+
+                if (!targetIndexRequest.aliases().isEmpty()) {
+                    // The resize action attaches these aliases to the target index itself; no alias action is executed for them
+                    result = result.additional(Action.AdditionalDimension.MANAGE_ALIASES_TARGET, targetIndexRequest, IndicesRequestInfo.Scope.ANY)
+                            .additional(Action.AdditionalDimension.MANAGE_ALIASES,
+                                    ImmutableList.of(targetIndexRequest.aliases()).map(a -> a.name()), EXACT, IndicesRequestInfo.Scope.ALIAS);
+                }
+
+                return result;
+            } else if (request instanceof RolloverRequest) {
+                // The rollover action creates the new index and attaches the aliases of the request body itself; no create
+                // index or alias action is executed for these. indices:admin/aliases on the rollover target is required by Actions.
+                RolloverRequest rolloverRequest = (RolloverRequest) request;
+                String newIndexName = rolloverRequest.getNewIndexName();
+                CreateIndexRequest createIndexRequest = rolloverRequest.getCreateIndexRequest();
+
+                ActionRequestInfo result = new ActionRequestInfo(rolloverRequest, IndicesRequestInfo.Scope.ANY);
+
+                if (newIndexName != null) {
+                    result = result.additional(Action.AdditionalDimension.ROLLOVER_NEW_INDEX, ImmutableList.of(newIndexName), EXACT,
+                            IndicesRequestInfo.Scope.ANY);
+                }
+
+                if (!createIndexRequest.aliases().isEmpty()) {
+                    if (newIndexName != null) {
+                        result = result.additional(Action.AdditionalDimension.MANAGE_ALIASES_TARGET, ImmutableList.of(newIndexName), EXACT,
+                                IndicesRequestInfo.Scope.ANY);
+                    }
+
+                    result = result.additional(Action.AdditionalDimension.MANAGE_ALIASES, ImmutableList.of(createIndexRequest.aliases()).map(a -> a.name()),
+                            EXACT, IndicesRequestInfo.Scope.ALIAS);
+                }
+
+                return result;
             } else if (request instanceof DownsampleAction.Request downsampleRequest) {
 
                 return new ActionRequestInfo(downsampleRequest.getSourceIndex(), downsampleRequest.indicesOptions(), IndicesRequestInfo.Scope.ANY)
