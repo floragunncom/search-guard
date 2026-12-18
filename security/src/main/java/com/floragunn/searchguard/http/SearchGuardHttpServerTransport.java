@@ -106,6 +106,11 @@ public class SearchGuardHttpServerTransport extends SearchGuardSSLNettyHttpServe
                 }
 
                 @Override
+                public String getScheme() {
+                    return httpRequest.getScheme();
+                }
+
+                @Override
                 public HttpBody body() {
                     return httpRequest.body();
                 }
