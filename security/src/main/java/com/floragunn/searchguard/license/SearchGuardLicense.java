@@ -36,6 +36,7 @@ import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.elasticsearch.Version;
 import org.elasticsearch.cluster.service.ClusterService;
 import org.elasticsearch.common.io.stream.StreamInput;
 import org.elasticsearch.common.io.stream.StreamOutput;
@@ -51,7 +52,7 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
 
     private static final Logger log = LogManager.getLogger(SearchGuardLicense.class);
 
-    private static final DateTimeFormatter DEFAULT_FOMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd").withLocale(Locale.ENGLISH);
+    private static final DateTimeFormatter DEFAULT_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd").withLocale(Locale.ENGLISH);
     private static final int MAX_ALLOWED_DAYS_BEFORE_START_DAY = 30;
 
     private String uid;
@@ -74,7 +75,7 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
 
     public static SearchGuardLicense createTrialLicense(String issueDate, String msg) {
         final SearchGuardLicense trialLicense = new SearchGuardLicense("00000000-0000-0000-0000-000000000000", Type.TRIAL, Feature.values(),
-                issueDate, addDays(issueDate, 60), "The world", "floragunn GmbH", issueDate, 7, "*", Integer.MAX_VALUE);
+                issueDate, addDays(issueDate, 60), "The world", "floragunn GmbH", issueDate, (int) Version.CURRENT.major, "*", Integer.MAX_VALUE);
         if (msg != null) {
             trialLicense.msgs.add(msg);
         }
@@ -258,7 +259,7 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
             LocalDate parsedStartDate = parseDate(startDate);
             final LocalDate earliestAllowedStartDate = parsedStartDate.minusDays(MAX_ALLOWED_DAYS_BEFORE_START_DAY);
             if (today.isBefore(earliestAllowedStartDate)) {
-                validationErrors.add(new ValidationError("start_date", "License cannot be applied earlier than " + DEFAULT_FOMATTER.format(earliestAllowedStartDate), startDate));
+                validationErrors.add(new ValidationError("start_date", "License cannot be applied earlier than " + DEFAULT_FORMATTER.format(earliestAllowedStartDate), startDate));
             }
         } catch (Exception e) {
             log.debug("Cannot parse start date", e);
@@ -317,6 +318,19 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
                 break;
             }
             action = "";
+
+            // A license issued for an older Elasticsearch major version stays valid, the user only gets a warning.
+            // dynamicValidate() is called again and again on the same object, so the warning must be added only once.
+            final int nodesMajorVersion = clusterService.state().getNodes().getMaxNodeVersion().major;
+
+            if (majorVersion != null && nodesMajorVersion > majorVersion) {
+                final String warning = "License is issued for Elasticsearch " + majorVersion + " but the cluster runs Elasticsearch "
+                        + nodesMajorVersion;
+
+                if (!msgs.contains(warning)) {
+                    msgs.add(warning);
+                }
+            }
         }
 
         return validationErrors;
@@ -332,12 +346,12 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
     }
 
     private static LocalDate parseDate(String date) {
-        return LocalDate.parse(date, DEFAULT_FOMATTER);
+        return LocalDate.parse(date, DEFAULT_FORMATTER);
     }
 
     private static String addDays(String date, int days) {
         final LocalDate d = parseDate(date);
-        return DEFAULT_FOMATTER.format(d.plus(Period.ofDays(days)));
+        return DEFAULT_FORMATTER.format(d.plus(Period.ofDays(days)));
     }
 
     private static long diffDays(LocalDate to) {

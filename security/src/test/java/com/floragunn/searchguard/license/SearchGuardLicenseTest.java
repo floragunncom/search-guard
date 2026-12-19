@@ -19,7 +19,12 @@ package com.floragunn.searchguard.license;
 
 import com.floragunn.codova.validation.ValidationErrors;
 import com.floragunn.codova.validation.errors.ValidationError;
+import com.floragunn.searchsupport.util.EsLogging;
+import org.elasticsearch.Version;
+import org.elasticsearch.cluster.service.ClusterService;
+import org.junit.ClassRule;
 import org.junit.Test;
+import org.mockito.Mockito;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -31,12 +36,18 @@ import java.util.UUID;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.anything;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasEntry;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 
 public class SearchGuardLicenseTest {
+
+    // ClusterState cannot be mocked before ES logging is initialized
+    @ClassRule
+    public static EsLogging esLogging = new EsLogging();
 
     @Test
     public void validate_shouldReturnErrorWhenCurrentDateDoesNotFallsWithinThirtyDaysBeforeStartDate() {
@@ -144,5 +155,57 @@ public class SearchGuardLicenseTest {
         assertThat(parsed.getIssueDate(), equalTo("2026-01-01"));
         assertThat(parsed.getMajorVersion(), equalTo(7));
         assertThat(parsed.getAllowedNodeCount(), equalTo(32));
+    }
+
+    private static final int NODES_MAJOR_VERSION = Version.CURRENT.major;
+    private static final String VERSION_WARNING = "License is issued for Elasticsearch " + (NODES_MAJOR_VERSION - 1)
+            + " but the cluster runs Elasticsearch " + NODES_MAJOR_VERSION;
+
+    @Test
+    public void dynamicValidate_warnsWhenNodesHaveHigherMajorVersionThanLicense() {
+        SearchGuardLicense license = license(NODES_MAJOR_VERSION - 1, "2036-01-01");
+        ClusterService clusterService = clusterServiceWithCurrentVersionNodes();
+
+        license.dynamicValidate(clusterService);
+
+        assertThat(license.isValid(), equalTo(true));
+        assertThat(license.getMsgs(), contains(VERSION_WARNING));
+
+        // the license repository validates the same license object again and again
+        license.dynamicValidate(clusterService);
+
+        assertThat(license.getMsgs(), contains(VERSION_WARNING));
+    }
+
+    @Test
+    public void dynamicValidate_noVersionWarningForInvalidLicense() {
+        SearchGuardLicense license = license(NODES_MAJOR_VERSION - 1, "2020-01-01");
+
+        license.dynamicValidate(clusterServiceWithCurrentVersionNodes());
+
+        assertThat(license.isValid(), equalTo(false));
+        assertThat(license.getMsgs(), contains("License is expired"));
+    }
+
+    @Test
+    public void createTrialLicense_usesCurrentMajorVersionAndHasNoVersionWarning() {
+        SearchGuardLicense license = SearchGuardLicense.createTrialLicense(dateToString(LocalDate.now()), null);
+
+        license.dynamicValidate(clusterServiceWithCurrentVersionNodes());
+
+        assertThat(license.getMajorVersion(), equalTo(NODES_MAJOR_VERSION));
+        assertThat(license.isValid(), equalTo(true));
+        assertThat(license.getMsgs(), empty());
+    }
+
+    private static SearchGuardLicense license(int majorVersion, String expiryDate) {
+        return new SearchGuardLicense(UUID.randomUUID().toString(), SearchGuardLicense.Type.FULL, new SearchGuardLicense.Feature[0],
+                "2019-01-01", expiryDate, "Mustermann GmbH", "floragunn GmbH", "2019-01-01", majorVersion, "*", 32);
+    }
+
+    private static ClusterService clusterServiceWithCurrentVersionNodes() {
+        ClusterService clusterService = Mockito.mock(ClusterService.class, Mockito.RETURNS_DEEP_STUBS);
+        Mockito.when(clusterService.state().getNodes().getMaxNodeVersion()).thenReturn(Version.CURRENT);
+        return clusterService;
     }
 }
