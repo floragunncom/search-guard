@@ -93,6 +93,9 @@ public class LicenseRepository implements ComponentStateProvider {
      * @return null if no license is needed
      */
     public SearchGuardLicense getLicense() {
+        // Read the field only once: useLicense() sets it to null on another thread when the license key is removed.
+        final SearchGuardLicense configuredLicense = this.configuredLicense;
+
         if (configuredLicense != null) {
             configuredLicense.dynamicValidate(clusterService);
             return configuredLicense;
@@ -186,7 +189,8 @@ public class LicenseRepository implements ComponentStateProvider {
                 this.effectiveLicense = license;
             }
 
-            this.configuredLicense = configuredLicense;
+            // The license from the configuration, valid or not.
+            this.configuredLicense = license;
             this.validationErrors = validationErrors;
         } else {
             this.componentState.setState(State.INITIALIZED, "no_license");
