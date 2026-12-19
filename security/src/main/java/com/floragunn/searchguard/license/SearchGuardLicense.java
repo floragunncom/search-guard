@@ -69,6 +69,8 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
     // Other threads read msgs (getMsgs(), writeTo(), toBasicObject()) while dynamicValidate() runs. So a list is never
     // modified after dynamicValidate() has assigned it to this field: it builds a new list and replaces the old one.
     private volatile List<String> msgs = new ArrayList<>();
+    // The message a trial license was created with. dynamicValidate() rebuilds msgs, so it is also kept here.
+    private String trialMsg;
     private long expiresInDays = 0;
     private boolean isExpired = true;
     private boolean valid = true;
@@ -80,6 +82,7 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
                 issueDate, addDays(issueDate, 60), "The world", "floragunn GmbH", issueDate, (int) Version.CURRENT.major, "*", Integer.MAX_VALUE);
         if (msg != null) {
             trialLicense.msgs.add(msg);
+            trialLicense.trialMsg = msg;
         }
         return trialLicense;
     }
@@ -290,6 +293,7 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
 
         valid = !validationErrors.hasErrors();
 
+        // Built from scratch on every call, so old errors and an outdated version warning disappear.
         final List<String> newMsgs = new ArrayList<>();
 
         if (!valid) {
@@ -321,19 +325,16 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
                 break;
             }
             action = "";
-            newMsgs.addAll(msgs);
+
+            if (trialMsg != null) {
+                newMsgs.add(trialMsg);
+            }
 
             // A license issued for an older Elasticsearch major version stays valid, the user only gets a warning.
-            // dynamicValidate() is called again and again on the same object, so the warning must be added only once.
             final int nodesMajorVersion = clusterService.state().getNodes().getMaxNodeVersion().major;
 
             if (majorVersion != null && nodesMajorVersion > majorVersion) {
-                final String warning = "License is issued for Elasticsearch " + majorVersion + " but the cluster runs Elasticsearch "
-                        + nodesMajorVersion;
-
-                if (!newMsgs.contains(warning)) {
-                    newMsgs.add(warning);
-                }
+                newMsgs.add("License is issued for Elasticsearch " + majorVersion + " but the cluster runs Elasticsearch " + nodesMajorVersion);
             }
         }
 

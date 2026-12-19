@@ -222,6 +222,50 @@ public class SearchGuardLicenseTest {
         assertThat(expiredLicense.getMsgs(), contains("License is expired", "Only 32 node(s) allowed but you run 33 node(s)"));
     }
 
+    @Test
+    public void dynamicValidate_dropsErrorsWhenLicenseBecomesValidAgain() {
+        ClusterService clusterService = clusterServiceWithCurrentVersionNodes();
+        SearchGuardLicense license = license(NODES_MAJOR_VERSION, "2036-01-01");
+
+        Mockito.when(clusterService.state().getNodes().getSize()).thenReturn(33);
+        license.dynamicValidate(clusterService);
+
+        assertThat(license.isValid(), equalTo(false));
+        assertThat(license.getMsgs(), contains("Only 32 node(s) allowed but you run 33 node(s)"));
+
+        Mockito.when(clusterService.state().getNodes().getSize()).thenReturn(32);
+        license.dynamicValidate(clusterService);
+
+        assertThat(license.isValid(), equalTo(true));
+        assertThat(license.getMsgs(), empty());
+    }
+
+    @Test
+    public void dynamicValidate_dropsVersionWarningWhenNodesAreNoLongerNewer() {
+        ClusterService clusterService = clusterServiceWithCurrentVersionNodes();
+        SearchGuardLicense license = license(NODES_MAJOR_VERSION - 1, "2036-01-01");
+
+        license.dynamicValidate(clusterService);
+
+        assertThat(license.getMsgs(), contains(VERSION_WARNING));
+
+        // the node with the newer version has left the cluster again, for example after an aborted upgrade
+        Mockito.when(clusterService.state().getNodes().getMaxNodeVersion()).thenReturn(Version.fromString((NODES_MAJOR_VERSION - 1) + ".0.0"));
+        license.dynamicValidate(clusterService);
+
+        assertThat(license.getMsgs(), empty());
+    }
+
+    @Test
+    public void dynamicValidate_keepsMessageOfTrialLicense() {
+        ClusterService clusterService = clusterServiceWithCurrentVersionNodes();
+        SearchGuardLicense license = SearchGuardLicense.createTrialLicense(dateToString(LocalDate.now()), "trial message");
+
+        license.dynamicValidate(clusterService);
+
+        assertThat(license.getMsgs(), contains("trial message"));
+    }
+
     private static SearchGuardLicense license(int majorVersion, String expiryDate) {
         return new SearchGuardLicense(UUID.randomUUID().toString(), SearchGuardLicense.Type.FULL, new SearchGuardLicense.Feature[0],
                 "2019-01-01", expiryDate, "Mustermann GmbH", "floragunn GmbH", "2019-01-01", majorVersion, "*", 32);
