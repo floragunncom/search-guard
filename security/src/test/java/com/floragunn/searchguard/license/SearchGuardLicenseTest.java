@@ -31,6 +31,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -196,6 +197,29 @@ public class SearchGuardLicenseTest {
         assertThat(license.getMajorVersion(), equalTo(NODES_MAJOR_VERSION));
         assertThat(license.isValid(), equalTo(true));
         assertThat(license.getMsgs(), empty());
+    }
+
+    @Test
+    public void dynamicValidate_doesNotModifyMessageListsThatWereAlreadyHandedOut() {
+        // Other threads read the list returned by getMsgs() while dynamicValidate() runs, so it must not change anymore
+        ClusterService clusterService = clusterServiceWithCurrentVersionNodes();
+        SearchGuardLicense validLicense = license(NODES_MAJOR_VERSION - 1, "2036-01-01");
+        List<String> msgsBeforeWarning = validLicense.getMsgs();
+
+        validLicense.dynamicValidate(clusterService);
+
+        assertThat(msgsBeforeWarning, empty());
+        assertThat(validLicense.getMsgs(), contains(VERSION_WARNING));
+
+        SearchGuardLicense expiredLicense = license(NODES_MAJOR_VERSION, "2020-01-01");
+        expiredLicense.dynamicValidate(clusterService);
+        List<String> msgsBeforeSecondError = expiredLicense.getMsgs();
+
+        Mockito.when(clusterService.state().getNodes().getSize()).thenReturn(33);
+        expiredLicense.dynamicValidate(clusterService);
+
+        assertThat(msgsBeforeSecondError, contains("License is expired"));
+        assertThat(expiredLicense.getMsgs(), contains("License is expired", "Only 32 node(s) allowed but you run 33 node(s)"));
     }
 
     private static SearchGuardLicense license(int majorVersion, String expiryDate) {

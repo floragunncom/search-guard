@@ -66,7 +66,9 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
     private Integer majorVersion;
     private String clusterName;
     private int allowedNodeCount;
-    private List<String> msgs = new ArrayList<>();
+    // Other threads read msgs (getMsgs(), writeTo(), toBasicObject()) while dynamicValidate() runs. So a list is never
+    // modified after dynamicValidate() has assigned it to this field: it builds a new list and replaces the old one.
+    private volatile List<String> msgs = new ArrayList<>();
     private long expiresInDays = 0;
     private boolean isExpired = true;
     private boolean valid = true;
@@ -288,16 +290,17 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
 
         valid = !validationErrors.hasErrors();
 
+        final List<String> newMsgs = new ArrayList<>();
+
         if (!valid) {
             prodUsage = "No, because the license is not valid.";
             action = "Purchase a license. Visit docs.search-guard.com/latest/search-guard-enterprise-edition or write to <sales@floragunn.com>";
-            msgs.clear();
 
             for (Map.Entry<String, Collection<ValidationError>> entry : validationErrors.getErrors().entrySet()) {
                 if (entry.getKey().equals("_")) {
-                    msgs.addAll(entry.getValue().stream().map((e) -> e.getMessage()).collect(Collectors.toList()));
+                    newMsgs.addAll(entry.getValue().stream().map((e) -> e.getMessage()).collect(Collectors.toList()));
                 } else {
-                    msgs.addAll(entry.getValue().stream().map((e) -> entry.getKey() + ": " + e.getMessage()).collect(Collectors.toList()));
+                    newMsgs.addAll(entry.getValue().stream().map((e) -> entry.getKey() + ": " + e.getMessage()).collect(Collectors.toList()));
                 }
             }
         } else {
@@ -318,6 +321,7 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
                 break;
             }
             action = "";
+            newMsgs.addAll(msgs);
 
             // A license issued for an older Elasticsearch major version stays valid, the user only gets a warning.
             // dynamicValidate() is called again and again on the same object, so the warning must be added only once.
@@ -327,11 +331,13 @@ public final class SearchGuardLicense implements Writeable, Document<SearchGuard
                 final String warning = "License is issued for Elasticsearch " + majorVersion + " but the cluster runs Elasticsearch "
                         + nodesMajorVersion;
 
-                if (!msgs.contains(warning)) {
-                    msgs.add(warning);
+                if (!newMsgs.contains(warning)) {
+                    newMsgs.add(warning);
                 }
             }
         }
+
+        msgs = newMsgs;
 
         return validationErrors;
 
