@@ -98,7 +98,8 @@ public class SgAwarePluginsService extends PluginsService {
                 false,
                 true,
                 false,
-                PluginDescriptor.DeploymentTarget.ALL);
+                PluginDescriptor.DeploymentTarget.ALL,
+                Collections.emptyList());
     }
 
     /**

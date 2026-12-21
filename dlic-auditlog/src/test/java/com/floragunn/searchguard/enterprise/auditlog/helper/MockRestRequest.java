@@ -42,6 +42,11 @@ public class MockRestRequest extends RestRequest {
             }
 
             @Override
+            public String getScheme() {
+                return "http";
+            }
+
+            @Override
             public String uri() {
                 return "";
             }
@@ -109,6 +114,11 @@ public class MockRestRequest extends RestRequest {
             @Override
             public Method method() {
                 return Method.GET;
+            }
+
+            @Override
+            public String getScheme() {
+                return "http";
             }
 
             @Override
