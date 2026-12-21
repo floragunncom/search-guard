@@ -47,7 +47,7 @@ public class SearchGuardLicenseAction extends BaseRestHandler {
     @Override
     protected RestChannelConsumer prepareRequest(RestRequest request, NodeClient client) throws IOException {
         LicenseInfoRequest licenseInfoRequest = new LicenseInfoRequest();
-        return channel -> client.executeLocally(LicenseInfoAction.INSTANCE, licenseInfoRequest,
+        return channel -> client.executeAndReturnTask(LicenseInfoAction.INSTANCE, licenseInfoRequest,
                 new NodesResponseRestListener<LicenseInfoResponse>(channel));
     }
 

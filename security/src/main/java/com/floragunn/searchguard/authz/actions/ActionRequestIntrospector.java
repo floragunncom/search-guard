@@ -55,7 +55,9 @@ import org.elasticsearch.action.get.MultiGetRequest;
 import org.elasticsearch.action.index.IndexRequest;
 import org.elasticsearch.action.search.SearchContextId;
 import org.elasticsearch.cluster.metadata.DataStreamAction;
+import org.elasticsearch.cluster.metadata.DatasetMetadata;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.regex.Regex;
 import org.elasticsearch.action.search.ClearScrollRequest;
 import org.elasticsearch.action.search.MultiSearchRequest;
 import org.elasticsearch.action.search.SearchRequest;
@@ -298,6 +300,16 @@ public class ActionRequestIntrospector {
                 return new ActionRequestInfo((IndicesRequest) request, IndicesRequestInfo.Scope.ANY_DISTINCT);
             } else {
                 // request instanceof IndicesRequest
+                if (action.name().startsWith("indices:admin/esql/dataset/") || "indices:data/read/esql/resolve_datasets".equals(action.name())) {
+                    // ES|QL datasets are neither indices, aliases nor data streams; the index resolution of Search Guard does not know them.
+                    // Thus, it can neither expand wildcards to datasets nor reduce a request to the datasets a user is authorized for.
+                    List<String> names = namesAndMatchingDatasets((IndicesRequest) request);
+
+                    if (!names.isEmpty()) {
+                        return new ActionRequestInfo(names, EXACT, IndicesRequestInfo.Scope.ANY);
+                    }
+                }
+
                 return new ActionRequestInfo((IndicesRequest) request, IndicesRequestInfo.Scope.ANY);
             }
         } else if (request instanceof CompositeIndicesRequest) {
@@ -333,6 +345,13 @@ public class ActionRequestIntrospector {
                 final List<String> requestedResolvedIndices = SnapshotUtils.filterIndices(snapshotInfo.indices(), restoreRequest.indices(),
                         restoreRequest.indicesOptions());
                 final List<String> renamedTargetIndices = renamedIndices(restoreRequest, requestedResolvedIndices);
+
+                if (restoreRequest.restoreOverExisting()) {
+                    // With restore_over_existing, ES replaces existing data streams as well. It matches these by their own names,
+                    // independently of the names of their backing indices. Renaming is not possible with this option.
+                    renamedTargetIndices.addAll(
+                            SnapshotUtils.filterIndices(snapshotInfo.dataStreams(), restoreRequest.indices(), IndicesOptions.lenientExpand()));
+                }
 
                 if (log.isDebugEnabled()) {
                     log.debug("snapshot {} contains {}", snapshotInfo.snapshotId().getName(), renamedTargetIndices);
@@ -1117,6 +1136,45 @@ public class ActionRequestIntrospector {
                 return includeDataStreams;
             }
         }
+    }
+
+    /**
+     * Returns the names an ES|QL dataset request refers to without wildcards, and the names of the datasets its wildcards
+     * match. Indices, aliases and data streams matched by the wildcards are not part of the result; the dataset actions
+     * do not operate on these.
+     */
+    private List<String> namesAndMatchingDatasets(IndicesRequest request) {
+        Set<String> datasets = DatasetMetadata.get(metaDataSupplier.get().esMetadata().getProject()).datasets().keySet();
+        String[] indices = request.indices();
+
+        if (indices == null || indices.length == 0) {
+            return new ArrayList<>(datasets);
+        }
+
+        List<String> result = new ArrayList<>();
+
+        for (String index : indices) {
+            if (index.startsWith("-")) {
+                // Exclusions can only reduce the set of datasets; the name of a dataset cannot start with "-"
+                continue;
+            }
+
+            // In order to be on the safe side, we require privileges for all datasets if this is not a plain name or wildcard expression:
+            // ES resolves date math and strips selectors before it looks for the datasets
+            boolean all = Metadata.ALL.equals(index) || index.indexOf(':') != -1 || index.startsWith("<");
+
+            if (!all && !Regex.isSimpleMatchPattern(index)) {
+                result.add(index);
+            } else {
+                for (String dataset : datasets) {
+                    if (all || Regex.simpleMatch(index, dataset)) {
+                        result.add(dataset);
+                    }
+                }
+            }
+        }
+
+        return result;
     }
 
     private ActionRequestInfo unknownActionRequest() {
