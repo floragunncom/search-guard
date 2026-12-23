@@ -76,6 +76,7 @@ public class FlsIntTest {
     static final int DOC_COUNT = 200;
     static final TestData TEST_DATA = TestData.documentCount(DOC_COUNT) //
             .timestampColumnName("@timestamp") //
+            .attr("suggest", "suggest_value").fieldMapping("suggest", DocNode.of("type", "completion")) //
             .get();
     static final String INDEX_NAME_PREFIX = "logs";
     static final String INDEX_PATTERN = INDEX_NAME_PREFIX + "*";
@@ -312,6 +313,32 @@ public class FlsIntTest {
             assertThat(response, isOk());
             Assert.assertTrue(response.getBody(), response.getBodyAsDocNode().findNodesByJsonPath("hits.hits[?(@._source.source_ip)]").size() == 10);
             Assert.assertTrue(response.getBody(), response.getBodyAsDocNode().findNodesByJsonPath("hits.hits[?(@._source.source_loc)]").size() == 10);
+        }
+    }
+
+    @Test
+    public void search_suggest_exclude() throws Exception {
+        DocNode query = DocNode.of(//
+                "suggest.suggestion.prefix", "suggest", //
+                "suggest.suggestion.completion.field", "suggest", //
+                "suggest.suggestion.completion.size", 1000, //
+                "suggest.suggestion.completion.skip_duplicates", false);
+        int documentCount = TEST_DATA.getRetainedDocuments().size();
+
+        try (GenericRestClient client = cluster.getRestClient(EXCLUDE_IP_USER)) {
+            GenericRestClient.HttpResponse response = client.postJson("/" + indexName + "/_search?pretty", query);
+            assertThat(response, isOk());
+            Assert.assertEquals(response.getBody(), 0,
+                    response.getBodyAsDocNode().findNodesByJsonPath("suggest.suggestion[0].options[?(@._source.source_ip)]").size());
+            Assert.assertEquals(response.getBody(), documentCount,
+                    response.getBodyAsDocNode().findNodesByJsonPath("suggest.suggestion[0].options[?(@._source.source_loc)]").size());
+        }
+
+        try (GenericRestClient client = cluster.getRestClient(ADMIN)) {
+            GenericRestClient.HttpResponse response = client.postJson("/" + indexName + "/_search?pretty", query);
+            assertThat(response, isOk());
+            Assert.assertEquals(response.getBody(), documentCount,
+                    response.getBodyAsDocNode().findNodesByJsonPath("suggest.suggestion[0].options[?(@._source.source_ip)]").size());
         }
     }
 
